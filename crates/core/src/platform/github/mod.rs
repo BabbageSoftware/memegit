@@ -125,7 +125,7 @@ pub fn ssh_key_fingerprint(public: &Path) -> Result<String> {
         ],
         "read the SSH key's fingerprint",
     )?;
-    // `256 SHA256:… memegit (ED25519)`
+    // `256 SHA256:… GitPerseus (ED25519)`
     String::from_utf8_lossy(&out)
         .split_whitespace()
         .find(|w| w.starts_with("SHA256:"))
@@ -133,7 +133,7 @@ pub fn ssh_key_fingerprint(public: &Path) -> Result<String> {
         .ok_or_else(|| {
             CoreError::new(
                 ErrorKind::Internal,
-                "ssh-keygen printed no fingerprint for memegit's key.",
+                "ssh-keygen printed no fingerprint for GitPerseus's key.",
             )
         })
 }
@@ -155,7 +155,7 @@ pub fn open_github_page(address: &str) -> Result<()> {
     if !is_github_page(address) {
         return Err(CoreError::new(
             ErrorKind::Internal,
-            "This is not an address on GitHub that memegit opens.",
+            "This is not an address on GitHub that GitPerseus opens.",
         ));
     }
     open_in_browser(address)
@@ -173,7 +173,7 @@ pub fn copy_text(_text: &str) -> Result<()> {
     Err(CoreError::new(ErrorKind::Io, "No clipboard in tests."))
 }
 
-/// Whether `address` is exactly the address of a page memegit builds on GitHub, every
+/// Whether `address` is exactly the address of a page GitPerseus builds on GitHub, every
 /// part checked ([`GithubPage::parse`](crate::github::web::GithubPage::parse)): a
 /// repository, a branch, a commit, a pull request, a repository's pull requests, the app's
 /// own access page, or an organisation's sign-on page.

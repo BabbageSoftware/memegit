@@ -8,8 +8,8 @@ something looks different, write down what you saw next to the step.
 You need:
 
 - A Mac set to switch between Light and Dark in **System Settings → Appearance**.
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/GitPerseus.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
 - One remote that you choose and control, with a branch `main` you may push to and
@@ -19,49 +19,49 @@ You need:
 - A large local repository for the search and scroll steps: `target/fixtures/history`
   from the project (or any repository with tens of thousands of commits). Do not commit
   in it.
-- A folder for this session: `mkdir -p ~/Desktop/memegit-smoke-6`. Delete it at the end.
-- The Terminal app (or another terminal outside memegit) for the `ps` checks.
+- A folder for this session: `mkdir -p ~/Desktop/perseus-smoke-6`. Delete it at the end.
+- The Terminal app (or another terminal outside GitPerseus) for the `ps` checks.
 
 Before you start, note the time. In the last step, it tells you which processes are
 from this session.
 
 ## Processes
 
-How memegit's processes look in `ps`: the shell memegit starts is your login
+How GitPerseus's processes look in `ps`: the shell GitPerseus starts is your login
 shell's path followed by `-l`, for example `/bin/zsh -l` or
-`/opt/homebrew/bin/fish -l`, and its parent id is memegit's (`pgrep -x memegit`
+`/opt/homebrew/bin/fish -l`, and its parent id is GitPerseus's (`pgrep -x perseus`
 prints it). The shells of your own Terminal-app windows look different (`-zsh`,
-with `login` as parent), so never count those. The terminal steps (section 8) find memegit's
+with `login` as parent), so never count those. The terminal steps (section 8) find GitPerseus's
 processes by the ids its shell prints, which works whatever your shell is.
-After memegit has quit, anything it left behind has parent id 1; this command
+After GitPerseus has quit, anything it left behind has parent id 1; this command
 lists such leftovers (a shell ending in `sh` run with `-l`, `yes`,
-`sleep 1000`, or a `_memegit_env_` probe):
+`sleep 1000`, or a `_perseus_env_` probe):
 
-    ps -axo pid,ppid,command | awk '$2 == 1 && (($3 ~ /sh$/ && $4 == "-l" && NF == 4) || / yes$/ || /sleep 1000/ || /_memegit_env_/)'
+    ps -axo pid,ppid,command | awk '$2 == 1 && (($3 ~ /sh$/ && $4 == "-l" && NF == 4) || / yes$/ || /sleep 1000/ || /_perseus_env_/)'
 
 On a machine with no leftovers it prints nothing.
 An editor's built-in terminal also looks like `<shell> -l`, but its parent is
 the editor, so this command does not list it; `ssh-agent -l` is not matched
-either. A `_memegit_env_` line is the short-lived shell memegit starts to read
-your login environment; ones left by earlier runs of memegit (for example a run
+either. A `_perseus_env_` line is the short-lived shell GitPerseus starts to read
+your login environment; ones left by earlier runs of GitPerseus (for example a run
 that was force-quit) may already be there. You may remove old ones with
-`pkill -f '_memegit_env_'` (your choice; it is not needed for this check).
+`pkill -f '_perseus_env_'` (your choice; it is not needed for this check).
 
-0. [ ] Baseline, before section 1 and with memegit not running: run the
+0. [ ] Baseline, before section 1 and with GitPerseus not running: run the
    leftovers command once and note the lines it prints (often none). Each later
    run of it passes when it shows no line that was not in this baseline.
 
 ## 1. Repositories
 
-1. [ ] Start memegit with no saved tabs. The window shows the name, the version and,
-   if you used memegit before, the recent repositories.
-2. [ ] Click **New…** and create `~/Desktop/memegit-smoke-6/local`. A tab opens for it.
+1. [ ] Start GitPerseus with no saved tabs. The window shows the name, the version and,
+   if you used GitPerseus before, the recent repositories.
+2. [ ] Click **New…** and create `~/Desktop/perseus-smoke-6/local`. A tab opens for it.
    The toolbar's branch line says "main (no commits yet)"; the graph is empty.
-3. [ ] Click **Clone…**, enter the remote's address, choose `~/Desktop/memegit-smoke-6`
+3. [ ] Click **Clone…**, enter the remote's address, choose `~/Desktop/perseus-smoke-6`
    and clone. Progress shows at the left end of the status bar; a second tab opens.
 4. [ ] Click **Open…** and open the large repository. A third tab opens and its first
    rows appear within a second.
-5. [ ] Quit memegit (⌘Q) and start it again. The three tabs come back, in the same
+5. [ ] Quit GitPerseus (⌘Q) and start it again. The three tabs come back, in the same
    order, with the same tab selected.
 6. [ ] Keyboard on the tabs: click the selected tab, then press Right and Left. The
    next or previous tab is selected and shown; Home and End go to the first and the
@@ -70,8 +70,8 @@ that was force-quit) may already be there. You may remove old ones with
 7. [ ] In the large repository's tab, scroll the graph down and select a commit, then
    switch to another tab and back. The graph is where you left it, with the same
    commit selected.
-8. [ ] A gone tab stays until you close it: quit memegit. In Finder, move
-   `~/Desktop/memegit-smoke-6/local` to the Desktop. Start memegit. The `local` tab is
+8. [ ] A gone tab stays until you close it: quit GitPerseus. In Finder, move
+   `~/Desktop/perseus-smoke-6/local` to the Desktop. Start GitPerseus. The `local` tab is
    still there; selected, it says the repository is no longer available, that its
    folder was moved or deleted, and to close the tab. Switch tabs and back: it still
    says so. Quit and start again: it is still there. Move the folder back, then close
@@ -159,13 +159,13 @@ that was force-quit) may already be there. You may remove old ones with
    `which brew` or `which node`) and press Return. Each prints a path: the
    tools of your login shell are found.
 4. [ ] Type `git log --oneline --graph --color -5` and press Return. The
-   output is coloured, in colours that match memegit's theme.
+   output is coloured, in colours that match GitPerseus's theme.
 5. [ ] Type `stty size` and press Return; note the two numbers. Make the
    window clearly wider and taller, run `stty size` again: both numbers grew.
 6. [ ] Type `yes` and press Return. Lines of `y` scroll fast. While they do,
    click another commit in the graph: the app answers. After about five
    seconds press Ctrl-C: the scrolling stops and a prompt comes back. In
-   Activity Monitor, memegit's memory did not keep climbing while `yes` ran.
+   Activity Monitor, GitPerseus's memory did not keep climbing while `yes` ran.
 7. [ ] Type `less README.md` (or `vim` with any file) and press Return. It
    fills the panel; arrows and Escape work inside it and do nothing else in
    the app. Press `q` (in vim: `:q` and Return). The prompt comes back with
@@ -184,18 +184,18 @@ that was force-quit) may already be there. You may remove old ones with
 12. [ ] Type `exit` and press Return. The panel says **The shell has
    exited.** and offers **Start a new session**; nothing restarts by itself.
    Click **Start a new session**: a new prompt appears.
-13. [ ] In memegit's terminal type `sleep 1000 & echo shell=$$ job=$!`
+13. [ ] In GitPerseus's terminal type `sleep 1000 & echo shell=$$ job=$!`
    and press Return (in fish: `sleep 1000 & echo shell=$fish_pid job=$last_pid`).
    Note the two numbers, here called SHELL and JOB. In the Terminal app run
    `ps -o pid,ppid,command -p SHELL,JOB` (with the numbers). It shows two
-   lines: your shell with `-l` (its parent is memegit's id) and `sleep 1000`
-   (its parent is SHELL). Close the repository's tab in memegit: a confirmation
+   lines: your shell with `-l` (its parent is GitPerseus's id) and `sleep 1000`
+   (its parent is SHELL). Close the repository's tab in GitPerseus: a confirmation
    asks first, saying the terminal's shell and any program in it are ended; click
    **Close tab**. Within a few seconds run the same `ps -o …` command again. A clean run prints only the
    header line `  PID  PPID COMMAND`.
 14. [ ] Open the repository again, show the terminal, run
    `sleep 1000 & echo shell=$$ job=$!` again and note the new numbers. Quit
-   memegit with ⌘Q. Run `ps -o pid,ppid,command -p SHELL,JOB` with them: only
+   GitPerseus with ⌘Q. Run `ps -o pid,ppid,command -p SHELL,JOB` with them: only
    the header line. Run the leftovers command from the top of this file (Processes):
    it prints no line beyond the baseline of step 0.
 15. [ ] Open the repository again and show the terminal. Type
@@ -205,7 +205,7 @@ that was force-quit) may already be there. You may remove old ones with
    with no line missing or out of order just before it.
 17. [ ] Start a long build or other long output, for example
    `for i in $(seq 1 30); do seq 1 20000; sleep 1; done`. While it runs,
-   minimise memegit (⌘M) or cover it fully with another window for about
+   minimise GitPerseus (⌘M) or cover it fully with another window for about
    ten seconds, then bring it back. The output may have come more slowly
    meanwhile, but nothing is stuck: it carries on, and when the prompt
    returns the last line is `20000`.
@@ -216,7 +216,7 @@ that was force-quit) may already be there. You may remove old ones with
 19. [ ] Type `echo shell=$$` (fish: `echo shell=$fish_pid`), press Return
    and note the number SHELL. Type `yes` and press Return. While the lines
    scroll, in the Terminal app run `pgrep -P SHELL`: it prints the id of
-   `yes`; note it as YES. Quit memegit with ⌘Q: the app quits at once,
+   `yes`; note it as YES. Quit GitPerseus with ⌘Q: the app quits at once,
    without a spinning cursor. Run `ps -o pid,ppid,command -p SHELL,YES`: a
    clean run prints only the header line `  PID  PPID COMMAND`. Run the
    leftovers command from the top of this file (Processes): it prints no line beyond
@@ -275,22 +275,22 @@ that was force-quit) may already be there. You may remove old ones with
 
 ## 11. The login shell's environment
 
-0. [ ] Started from the Dock or Finder (not a terminal), memegit's Git commands see
+0. [ ] Started from the Dock or Finder (not a terminal), GitPerseus's Git commands see
    your login shell's tools: in a repository with a hook or signing that needs a tool
    from your shell's PATH (for example one installed with Homebrew), commit. It
    succeeds. No notice says the environment could not be read, and none says that Git
    cannot ask for passwords.
 
-1. [ ] Quit memegit. Add `sleep 10` as the first line of your login shell's profile
+1. [ ] Quit GitPerseus. Add `sleep 10` as the first line of your login shell's profile
    file (`<your login shell's profile file, e.g. ~/.zprofile — fill in>`). Start
-   memegit and wait ten seconds.
-2. [ ] A notice says, in plain words, that memegit could not read your login shell's
+   GitPerseus and wait ten seconds.
+2. [ ] A notice says, in plain words, that GitPerseus could not read your login shell's
    environment and that hooks, credential helpers and signing programs may not find
    their tools, with the reason below ("… did not answer within 5000 ms."). It shows
    no environment variable's value.
 3. [ ] Fetch twice. The notice does not appear again. Dismiss it; it stays gone until
-   memegit is restarted.
-4. [ ] Quit memegit and remove the `sleep 10` line again.
+   GitPerseus is restarted.
+4. [ ] Quit GitPerseus and remove the `sleep 10` line again.
 
 ## 12. Themes and settings
 
@@ -301,12 +301,12 @@ These are only visible in the real window.
    **Commits loaded per repository** field. Press Tab: focus moves from the chosen
    theme to the field, **Apply** and **Close**, and never leaves the dialog. Press Escape:
    the dialog closes and the settings button has the focus again.
-2. [ ] With System chosen, switch the Mac between Light and Dark. memegit follows at
+2. [ ] With System chosen, switch the Mac between Light and Dark. GitPerseus follows at
    once, without a restart: the graph, the open diff editor, the conflict editor,
    dialogs, notices and the terminal all switch.
 3. [ ] Choose Light while the Mac is Dark. Everything switches to light and stays light
    when the Mac changes. Choose Dark while the Mac is Light: everything is dark.
-4. [ ] With Dark chosen and the Mac set to Light, quit memegit and start it again.
+4. [ ] With Dark chosen and the Mac set to Light, quit GitPerseus and start it again.
    Watch the window as it opens: it never shows a light frame before the dark one. Do
    the same with Light chosen and the Mac set to Dark.
 5. [ ] Make Git ask for a password: fetch from a remote whose credentials are not
@@ -315,8 +315,8 @@ These are only visible in the real window.
    into the password field, and Escape refuses the password only: the settings dialog
    stays open and does not react. When the password dialog has closed, the chosen
    theme in the settings dialog has the focus again.
-6. [ ] Quit memegit. In `~/Library/Application Support/com.memegit.app/settings.json`,
-   change the theme to `"Sepia"` and start memegit. It opens with System chosen, and
+6. [ ] Quit GitPerseus. In `~/Library/Application Support/com.gitperseus.app/settings.json`,
+   change the theme to `"Sepia"` and start GitPerseus. It opens with System chosen, and
    the tabs and the recent list are still there.
 7. [ ] Open a repository with more than 1,000 commits, such as the history fixture.
    Scroll to the bottom of the graph. One line below the last row reads "Showing
@@ -329,20 +329,20 @@ These are only visible in the real window.
 9. [ ] Click a reference (in the references list) whose commit is older than the
    newest 250 commits. A notice says it is older than the newest 250 commits
    loaded and to raise the limit in Settings (it leaves by itself after 6 seconds and
-   waits in the inbox under the bell). Quit memegit, start it again, and
+   waits in the inbox under the bell). Quit GitPerseus, start it again, and
    open the settings dialog. The field shows `250`. Type `1000` and press Enter.
 
 ## 13. Nothing left running
 
-1. [ ] Quit memegit (⌘Q).
+1. [ ] Quit GitPerseus (⌘Q).
 2. [ ] Run this command. No line may show a process started after the time you noted
    at the start:
 
    ```sh
-   ps -axo pid,ppid,pgid,lstart,command | grep -E "[g]it |[s]sh |[m]emegit-askpass|[_]memegit_env_|[m]emegit"
+   ps -axo pid,ppid,pgid,lstart,command | grep -E "[g]it |[s]sh |[p]erseus-askpass|[_]perseus_env_|[p]erseus"
    ```
 
 3. [ ] Run the leftovers command from the top of this file (Processes). It prints no
    line beyond the baseline of step 0.
 
-4. [ ] Delete the smoke folder: `rm -rf ~/Desktop/memegit-smoke-6`.
+4. [ ] Delete the smoke folder: `rm -rf ~/Desktop/perseus-smoke-6`.

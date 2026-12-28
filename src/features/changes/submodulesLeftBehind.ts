@@ -1,5 +1,5 @@
 /**
- * memegit never updates a submodule's working tree (the core turns `submodule.recurse` off for
+ * GitPerseus never updates a submodule's working tree (the core turns `submodule.recurse` off for
  * every command that writes one), so a switch, a pull or another step that moved HEAD can leave
  * a submodule at another commit than the branch now records. The core says so at most once per
  * write, after the write's result (`SubmodulesLeftBehind`), and this raises it as information under that repository, so the
@@ -10,7 +10,7 @@ import { addNotification } from "../notify/store";
 import { oneLine } from "../oplog/text";
 
 /** What to run, the same for one submodule or several. */
-const ADVICE = 'memegit does not update submodules: run "git submodule update" in the terminal.';
+const ADVICE = 'GitPerseus does not update submodules: run "git submodule update" in the terminal.';
 
 /** The sentence for the submodules at `paths` (repository text, shown through `oneLine`). */
 export function leftBehindMessage(paths: string[]): string {

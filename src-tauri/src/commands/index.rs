@@ -17,9 +17,9 @@
 //! runs. The paths are the interface's; the core checks each by its text
 //! (`Repo::check_relative` and the checks of each write) before Git sees it.
 
-use memegit_core::CoreError;
-use memegit_core::watch::ChangeScope;
-use memegit_core::write::patch::LineSelection;
+use perseus_core::CoreError;
+use perseus_core::watch::ChangeScope;
+use perseus_core::write::patch::LineSelection;
 use tauri::{AppHandle, State};
 
 use crate::events::repo_changed;

@@ -1,6 +1,6 @@
 //! What the app does when a network run against a GitHub repository failed and the
 //! connected sign-in may not reach it: asks GitHub (the core's
-//! [`access::ask_within`](memegit_core::github::access::ask_within), its answers kept for
+//! [`access::ask_within`](perseus_core::github::access::ask_within), its answers kept for
 //! five minutes), puts the findings on the run's error for the interface to word, and keeps
 //! a mark per tab and remote for the side panel.
 //!
@@ -39,14 +39,14 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use memegit_core::github::GithubAccount;
-use memegit_core::github::access::{self, AccessCache, AccessNote, Answer, Finding, Lookup};
-use memegit_core::github::pulls::{GithubRepo, PullProblem};
-use memegit_core::github::repos_write;
-use memegit_core::github::web::GithubPage;
-use memegit_core::write::queue::RemoteRun;
-use memegit_core::write::{CancelToken, RepoWriter};
-use memegit_core::{CoreError, ErrorKind, Repo};
+use perseus_core::github::GithubAccount;
+use perseus_core::github::access::{self, AccessCache, AccessNote, Answer, Finding, Lookup};
+use perseus_core::github::pulls::{GithubRepo, PullProblem};
+use perseus_core::github::repos_write;
+use perseus_core::github::web::GithubPage;
+use perseus_core::write::queue::RemoteRun;
+use perseus_core::write::{CancelToken, RepoWriter};
+use perseus_core::{CoreError, ErrorKind, Repo};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
@@ -512,7 +512,7 @@ fn note(id: RepoId, remote: &str, mark: &Mark) -> AccessNote {
 }
 
 /// The page a finding's button opens: the app's access page for an organisation that has
-/// not approved memegit or a repository not visible, the sign-on page (the app's access
+/// not approved GitPerseus or a repository not visible, the sign-on page (the app's access
 /// page when none could be built) for a sign-on, the repository's page for read only.
 fn page(mark: &Mark) -> GithubPage {
     match mark.finding {
@@ -629,7 +629,7 @@ pub async fn settle<T>(
 pub fn emit(app: &AppHandle, state: &AppState, id: RepoId) {
     let marks = state.access().marks_of(id);
     if let Err(e) = (GithubAccessChanged { id, marks }).emit(app) {
-        eprintln!("memegit: could not send GithubAccessChanged: {e}");
+        eprintln!("perseus: could not send GithubAccessChanged: {e}");
     }
 }
 
@@ -663,9 +663,9 @@ pub async fn settle_background(
     id: RepoId,
     writer: &RepoWriter,
     cancel: &CancelToken,
-    mut outcome: memegit_core::write::background_fetch::BackgroundFetch,
-) -> memegit_core::write::background_fetch::BackgroundFetch {
-    use memegit_core::write::background_fetch::BackgroundFetch;
+    mut outcome: perseus_core::write::background_fetch::BackgroundFetch,
+) -> perseus_core::write::background_fetch::BackgroundFetch {
+    use perseus_core::write::background_fetch::BackgroundFetch;
     let Some(state) = app.try_state::<AppState>() else {
         return outcome;
     };
@@ -682,9 +682,9 @@ pub async fn settle_background(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memegit_core::github::test_server::{Reply, TestServer, closed_base};
-    use memegit_core::github::{Endpoints, MemoryStore, SecretStore};
-    use memegit_core::write::EnvSource;
+    use perseus_core::github::test_server::{Reply, TestServer, closed_base};
+    use perseus_core::github::{Endpoints, MemoryStore, SecretStore};
+    use perseus_core::write::EnvSource;
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
 
@@ -774,12 +774,12 @@ mod tests {
     /// The app's state with writes started, the account `signed` or not, requests going
     /// to `base`, and the working repository open.
     fn app(repos: &Repos, signed: bool, base: &str) -> (AppState, RepoId) {
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         state.start_writes(EnvSource::fixed(repos.env.clone()), |_| {});
         let store = MemoryStore::default();
         if signed {
             store
-                .save(&format!("memegit-github-v2\nocto-me\nrepo\n{TOKEN}"))
+                .save(&format!("perseus-github-v2\nocto-me\nrepo\n{TOKEN}"))
                 .unwrap();
         }
         state.use_github_store(Endpoints::local(base), "client", Box::new(store));
@@ -852,7 +852,7 @@ mod tests {
     fn push(state: &AppState, id: RepoId, remote: &str) -> Result<(), CoreError> {
         let writer = state.writer(id).unwrap();
         rt().block_on(async {
-            let to = memegit_core::write::remote_ops::PushTo {
+            let to = perseus_core::write::remote_ops::PushTo {
                 remote: remote.into(),
                 name: "main".into(),
                 set_upstream: false,
@@ -1170,14 +1170,14 @@ mod tests {
                 let cancel = CancelToken::new();
                 let mut outcome = writer.background_fetch(None, &cancel).await;
                 let error = match &mut outcome {
-                    memegit_core::write::background_fetch::BackgroundFetch::Failed(e) => Some(e),
+                    perseus_core::write::background_fetch::BackgroundFetch::Failed(e) => Some(e),
                     _ => None,
                 };
                 settle_error(&state, id, &writer, None, Ran::Fetch, error, false, &cancel).await;
                 outcome
             })
         };
-        let memegit_core::write::background_fetch::BackgroundFetch::Failed(err) = background()
+        let perseus_core::write::background_fetch::BackgroundFetch::Failed(err) = background()
         else {
             panic!("not a failure")
         };
@@ -1197,7 +1197,7 @@ mod tests {
         );
         // A second remote's new finding is still to be told, whatever the first's.
         repos.remote("fork", "https://github.com/acme/fork.git");
-        let memegit_core::write::background_fetch::BackgroundFetch::Failed(err) = background()
+        let perseus_core::write::background_fetch::BackgroundFetch::Failed(err) = background()
         else {
             panic!("not a failure")
         };
@@ -1384,7 +1384,7 @@ mod tests {
         crate::commands::github_access::open_app_access(&state).unwrap();
         let app_page = format!(
             "https://github.com/settings/connections/applications/{}",
-            memegit_core::github::GITHUB_CLIENT_ID
+            perseus_core::github::GITHUB_CLIENT_ID
         );
         assert_eq!(*OPENED.lock().unwrap(), [app_page.clone(), app_page]);
         // A closed tab's marks go.

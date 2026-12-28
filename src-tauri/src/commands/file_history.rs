@@ -1,5 +1,5 @@
-//! A file's history and blame: the two reads that run Git (`memegit_core::read::history`,
-//! `memegit_core::read::blame`), each in a lane of its own per repository.
+//! A file's history and blame: the two reads that run Git (`perseus_core::read::history`,
+//! `perseus_core::read::blame`), each in a lane of its own per repository.
 //!
 //! A lane holds at most one read: a new request in a lane cancels the one before it (its
 //! Git is ended and it answers `Cancelled`), and `read_cancel` cancels the lane's read
@@ -15,12 +15,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use memegit_core::prompt::{PromptAsker, PromptContext, PromptOperation};
-use memegit_core::read::blame::{self, BlameAnswer, BlameOf, BlameStep};
-use memegit_core::read::git_read::GitRead;
-use memegit_core::read::history::{self, HistoryPage, HistoryPlan};
-use memegit_core::write::CancelToken;
-use memegit_core::{CoreError, Repo};
+use perseus_core::prompt::{PromptAsker, PromptContext, PromptOperation};
+use perseus_core::read::blame::{self, BlameAnswer, BlameOf, BlameStep};
+use perseus_core::read::git_read::GitRead;
+use perseus_core::read::history::{self, HistoryPage, HistoryPlan};
+use perseus_core::write::CancelToken;
+use perseus_core::{CoreError, Repo};
 use serde::Deserialize;
 use tauri::State;
 
@@ -245,8 +245,8 @@ mod tests {
     use super::*;
     use crate::state::tests::Fixture;
     use crate::test_git;
-    use memegit_core::ErrorKind;
-    use memegit_core::read::diff::WorktreeSide;
+    use perseus_core::ErrorKind;
+    use perseus_core::read::diff::WorktreeSide;
 
     /// Runs `git args` in `dir` with the tests' clean environment.
     fn git(dir: &std::path::Path, args: &[&str]) {
@@ -301,7 +301,7 @@ mod tests {
         let state = f.state();
         let env =
             test_git::git_env_with(&dir, std::path::Path::new("/dev/null"), &test_git::IDENTITY);
-        state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
+        state.start_writes(perseus_core::write::EnvSource::fixed(env), |_| {});
         let id = state.open(&dir).unwrap().id;
         let lanes = ReadLanes::default();
         use tauri::async_runtime::block_on as run;

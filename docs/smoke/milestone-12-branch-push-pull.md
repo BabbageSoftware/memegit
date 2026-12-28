@@ -9,8 +9,8 @@ something looks different, write down what you saw next to the step.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/GitPerseus.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
 - Terminal.
@@ -22,7 +22,7 @@ with `main` (checked out), `feat` (tracks `origin/feat`), `solo` (no upstream) a
 (tracks `fork/other`, a second remote). `bpp-theirs` stands for someone else.
 
 ```sh
-mkdir -p ~/Desktop/memegit-smoke-12 && cd ~/Desktop/memegit-smoke-12
+mkdir -p ~/Desktop/perseus-smoke-12 && cd ~/Desktop/perseus-smoke-12
 git init -q --bare -b main bpp-origin.git
 git init -q --bare -b main bpp-fork.git
 git clone -q bpp-origin.git bpp-theirs && cd bpp-theirs
@@ -39,7 +39,7 @@ git switch -q main
 echo "work in progress" > wip.txt
 ```
 
-Open `bpp` in memegit (**Open…**). Keep a Terminal open in `~/Desktop/memegit-smoke-12/bpp`.
+Open `bpp` in GitPerseus (**Open…**). Keep a Terminal open in `~/Desktop/perseus-smoke-12/bpp`.
 
 1. [ ] **Every local branch has them.** Click the `⋯` at the end of the `feat` line under
    `LOCAL`. Between `Rebase main onto feat` and `New branch from feat…`, set off by a line
@@ -118,5 +118,5 @@ cd ../bpp-theirs && git commit -q --allow-empty -m "Feat two" && git push -q ori
 
 ## 6. Gates
 
-1. [ ] In the project folder, `cargo bench -p memegit-core -- --gate` ends with every gate
+1. [ ] In the project folder, `cargo bench -p perseus-core -- --gate` ends with every gate
    line `PASS` or `pass`.

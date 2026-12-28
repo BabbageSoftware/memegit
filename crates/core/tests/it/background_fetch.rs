@@ -5,10 +5,10 @@
 use std::time::Duration;
 
 use crate::common::{ALLOW_LOCAL_HTTP, TestRepo, http_401_server, silent_http_server};
-use memegit_core::ErrorKind;
-use memegit_core::write::background_fetch::BackgroundFetch;
-use memegit_core::write::remote_ops::{PullMode, PushTo};
-use memegit_core::write::{CancelToken, GitCmd};
+use perseus_core::ErrorKind;
+use perseus_core::write::background_fetch::BackgroundFetch;
+use perseus_core::write::remote_ops::{PullMode, PushTo};
+use perseus_core::write::{CancelToken, GitCmd};
 
 /// A bare remote whose `main` has one commit.
 fn remote_with_commit() -> TestRepo {
@@ -99,7 +99,7 @@ async fn a_failure_streak_keeps_one_line() {
         "remote",
         "set-url",
         "origin",
-        "file:///nonexistent/memegit/x.git",
+        "file:///nonexistent/perseus/x.git",
     ]);
     let (writer, oplog) = local.writer();
     let BackgroundFetch::Failed(first) = writer.background_fetch(None, &CancelToken::new()).await
@@ -234,7 +234,7 @@ async fn many_background_fetches_never_touch_the_timeline() {
         );
     }
     let after = writer.steps();
-    let numbers = |l: &memegit_core::steps::StepList| -> Vec<u32> {
+    let numbers = |l: &perseus_core::steps::StepList| -> Vec<u32> {
         l.steps.iter().map(|s| s.number).collect()
     };
     assert_eq!(numbers(&after), numbers(&before));
@@ -258,7 +258,7 @@ async fn a_pruned_remote_branch_fails_in_words_when_used() {
         "{outcome:?}"
     );
     let err = writer
-        .merge("origin/gone", memegit_core::write::FastForward::Never)
+        .merge("origin/gone", perseus_core::write::FastForward::Never)
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
@@ -354,11 +354,11 @@ async fn adding_and_removing_a_worktree_stop_it_and_go_ahead() {
     );
     assert!(matches!(outcome, BackgroundFetch::Cancelled), "{outcome:?}");
     let path = added.unwrap();
-    let look = memegit_core::write::worktree_ops::look(
+    let look = perseus_core::write::worktree_ops::look(
         &local.repo(),
-        &memegit_core::read::status::GitStatus {
-            git: memegit_core::platform::locate_git().unwrap(),
-            env: memegit_core::write::EnvSource::fixed(local.clean_env()),
+        &perseus_core::read::status::GitStatus {
+            git: perseus_core::platform::locate_git().unwrap(),
+            env: perseus_core::write::EnvSource::fixed(local.clean_env()),
         },
         &path,
     )
@@ -377,9 +377,9 @@ async fn adding_and_removing_a_worktree_stop_it_and_go_ahead() {
 fn counting_writer(
     repo: &TestRepo,
     dir: &std::path::Path,
-) -> (memegit_core::write::RepoWriter, std::path::PathBuf) {
+) -> (perseus_core::write::RepoWriter, std::path::PathBuf) {
     use std::sync::Arc;
-    let real = memegit_core::platform::locate_git().expect("locate git");
+    let real = perseus_core::platform::locate_git().expect("locate git");
     let log = dir.join("git-runs");
     let wrapper = dir.join("git");
     crate::common::write_executable(
@@ -391,19 +391,19 @@ fn counting_writer(
         ),
     );
     let env = repo.clean_env();
-    let git = memegit_core::platform::GitLocation {
+    let git = perseus_core::platform::GitLocation {
         path: wrapper,
         version: real.version,
     };
-    let runner = memegit_core::write::GitRunner::new(
+    let runner = perseus_core::write::GitRunner::new(
         git,
-        memegit_core::write::EnvSource::fixed(env),
-        Arc::new(memegit_core::oplog::OpLog::new(|_| {})),
+        perseus_core::write::EnvSource::fixed(env),
+        Arc::new(perseus_core::oplog::OpLog::new(|_| {})),
         None,
         None,
     );
     (
-        memegit_core::write::RepoWriter::new(repo.repo(), Arc::new(runner), 1),
+        perseus_core::write::RepoWriter::new(repo.repo(), Arc::new(runner), 1),
         log,
     )
 }
@@ -449,7 +449,7 @@ async fn nothing_new_starts_three_git_processes() {
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_remote_that_never_answers_is_a_failure_after_30_seconds() {
-    use memegit_core::write::background_fetch::LIMIT;
+    use perseus_core::write::background_fetch::LIMIT;
     assert_eq!(LIMIT, Duration::from_secs(30));
     let remote = remote_with_commit();
     let local = TestRepo::clone_from(&remote);
@@ -492,7 +492,7 @@ async fn a_failure_before_git_fetch_runs_is_one_line_of_the_streak() {
         "remote",
         "set-url",
         "origin",
-        "file:///nonexistent/memegit/x.git",
+        "file:///nonexistent/perseus/x.git",
     ]);
     let BackgroundFetch::Failed(first) = writer.background_fetch(None, &CancelToken::new()).await
     else {
@@ -568,7 +568,7 @@ async fn git_that_cannot_start_for_the_fetch_is_redacted_where_it_leaves_the_cor
         .to_str()
         .unwrap()
         .to_string();
-    let real = memegit_core::platform::locate_git().unwrap();
+    let real = perseus_core::platform::locate_git().unwrap();
     let wrapper = tools.path().join("git");
     std::fs::write(
         &wrapper,
@@ -579,20 +579,20 @@ async fn git_that_cannot_start_for_the_fetch_is_redacted_where_it_leaves_the_cor
     )
     .unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let oplog = std::sync::Arc::new(memegit_core::oplog::OpLog::new(|_| {}));
+    let oplog = std::sync::Arc::new(perseus_core::oplog::OpLog::new(|_| {}));
     oplog.add_redaction(secret.clone());
-    let runner = memegit_core::write::GitRunner::new(
-        memegit_core::platform::GitLocation {
+    let runner = perseus_core::write::GitRunner::new(
+        perseus_core::platform::GitLocation {
             path: wrapper,
             version: real.version,
         },
-        memegit_core::write::EnvSource::fixed(local.clean_env()),
+        perseus_core::write::EnvSource::fixed(local.clean_env()),
         oplog.clone(),
         None,
         None,
     );
-    let writer = memegit_core::write::RepoWriter::new(
-        memegit_core::Repo::open_isolated(local.path()).unwrap(),
+    let writer = perseus_core::write::RepoWriter::new(
+        perseus_core::Repo::open_isolated(local.path()).unwrap(),
         std::sync::Arc::new(runner),
         2,
     );
@@ -627,9 +627,9 @@ async fn a_fetch_of_three_remotes_reads_the_references_four_times() {
     b.git(&["branch", "new-b", "main"]);
     origin.git(&["branch", "new-origin", "main"]);
     let (writer, oplog) = local.writer();
-    let before = memegit_core::write::background_fetch::snapshots_taken();
+    let before = perseus_core::write::background_fetch::snapshots_taken();
     let outcome = writer.background_fetch(None, &CancelToken::new()).await;
-    let taken = memegit_core::write::background_fetch::snapshots_taken() - before;
+    let taken = perseus_core::write::background_fetch::snapshots_taken() - before;
     assert!(
         matches!(outcome, BackgroundFetch::Changed { .. }),
         "{outcome:?}"
@@ -660,9 +660,9 @@ async fn a_failure_replaces_only_the_same_remotes_line() {
         "remote",
         "set-url",
         "a",
-        "file:///nonexistent/memegit/a.git",
+        "file:///nonexistent/perseus/a.git",
     ]);
-    local.git(&["remote", "add", "b", "file:///nonexistent/memegit/b.git"]);
+    local.git(&["remote", "add", "b", "file:///nonexistent/perseus/b.git"]);
     let (writer, oplog) = local.writer();
     let BackgroundFetch::Failed(first) = writer.background_fetch(None, &CancelToken::new()).await
     else {

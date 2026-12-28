@@ -14,13 +14,13 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use memegit_core::github::pull_list::{self, MergeMethod, PullAnswer, PullItem, PullParent};
-use memegit_core::github::pull_merge::{self, MergeProblem};
-use memegit_core::github::pulls::{self, PullProblem};
-use memegit_core::read::pull_request::{PullHome, pull_home, remote_branch_of, with_targets};
-use memegit_core::write::progress::Progress;
-use memegit_core::write::pull_ops::{PrFetch, not_fetched, pr_branch};
-use memegit_core::{CoreError, ErrorKind, Result};
+use perseus_core::github::pull_list::{self, MergeMethod, PullAnswer, PullItem, PullParent};
+use perseus_core::github::pull_merge::{self, MergeProblem};
+use perseus_core::github::pulls::{self, PullProblem};
+use perseus_core::read::pull_request::{PullHome, pull_home, remote_branch_of, with_targets};
+use perseus_core::write::progress::Progress;
+use perseus_core::write::pull_ops::{PrFetch, not_fetched, pr_branch};
+use perseus_core::{CoreError, ErrorKind, Result};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
@@ -153,7 +153,7 @@ fn refusal(kind: ErrorKind, message: impl Into<String>) -> CoreError {
 fn not_held() -> CoreError {
     refusal(
         ErrorKind::PullChanged,
-        "This pull request is not in the list memegit holds. Refresh and look again.",
+        "This pull request is not in the list GitPerseus holds. Refresh and look again.",
     )
 }
 
@@ -450,7 +450,7 @@ fn tell_window(app: &AppHandle) -> Tell {
             message: merge_not_recorded(number),
         };
         if let Err(e) = tauri_specta::Event::emit(&event, &app) {
-            eprintln!("memegit: could not send MergeNotRecorded: {e}");
+            eprintln!("perseus: could not send MergeNotRecorded: {e}");
         }
     })
 }
@@ -495,7 +495,7 @@ pub(crate) async fn merge_sent(
 /// A merge request's outcome, with the writer and base its step is recorded with.
 type Sent = (
     Result<()>,
-    std::sync::Arc<memegit_core::write::RepoWriter>,
+    std::sync::Arc<perseus_core::write::RepoWriter>,
     Option<String>,
 );
 
@@ -595,7 +595,7 @@ fn open_list(state: &AppState, id: RepoId) -> Result<()> {
 pub(crate) fn held_parent(
     state: &AppState,
     id: RepoId,
-    repo: &memegit_core::github::pulls::GithubRepo,
+    repo: &perseus_core::github::pulls::GithubRepo,
 ) -> Option<PullParent> {
     state
         .pull_lists()
@@ -609,10 +609,10 @@ pub(crate) fn held_parent(
 mod tests {
     use super::*;
     use crate::commands::pulls::{PrInput, PrOutcome, create, entry, open};
-    use memegit_core::github::pull_list::{LIST_QUERY, PullState};
-    use memegit_core::github::test_server::{Reply, TestServer};
-    use memegit_core::github::{Endpoints, MemoryStore, SecretStore};
-    use memegit_core::steps::{CannotUndo, StepKind, UndoState};
+    use perseus_core::github::pull_list::{LIST_QUERY, PullState};
+    use perseus_core::github::test_server::{Reply, TestServer};
+    use perseus_core::github::{Endpoints, MemoryStore, SecretStore};
+    use perseus_core::steps::{CannotUndo, StepKind, UndoState};
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
@@ -716,15 +716,15 @@ mod tests {
     }
 
     fn app(repos: &Repos, signed: bool, base: &str) -> App {
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         state.start_writes(
-            memegit_core::write::EnvSource::fixed(repos.env.clone()),
+            perseus_core::write::EnvSource::fixed(repos.env.clone()),
             |_| {},
         );
         let store = MemoryStore::default();
         if signed {
             store
-                .save(&format!("memegit-github-v2\nocto-me\nrepo\n{TOKEN}"))
+                .save(&format!("perseus-github-v2\nocto-me\nrepo\n{TOKEN}"))
                 .unwrap();
         }
         state.use_github_store(Endpoints::local(base), "client", Box::new(store));
@@ -1218,7 +1218,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(
                 err.message,
-                "This pull request is not in the list memegit holds. Refresh and look again."
+                "This pull request is not in the list GitPerseus holds. Refresh and look again."
             );
         }
         // The remote's repository changed since: what is held is not for it.
@@ -1284,9 +1284,9 @@ mod tests {
             a.id,
             Record {
                 run: Box::pin(async move {
-                    let stop = memegit_core::write::CancelToken::new();
+                    let stop = perseus_core::write::CancelToken::new();
                     stop.cancel();
-                    memegit_core::write::cancellable(stop, record.run).await
+                    perseus_core::write::cancellable(stop, record.run).await
                 }),
                 ..record
             },
@@ -1571,7 +1571,7 @@ mod tests {
         };
         assert_eq!(
             refused(5, MergeMethod::Merge, &oid('a')).message,
-            "This pull request is not in the list memegit holds. Refresh and look again."
+            "This pull request is not in the list GitPerseus holds. Refresh and look again."
         );
         assert_eq!(
             refused(9, MergeMethod::Merge, &oid('a')).message,
@@ -1735,7 +1735,7 @@ mod tests {
         let err = open(&a.state, a.id, 999).unwrap_err();
         assert_eq!(
             err.message,
-            "This pull request is not one memegit knows for this branch."
+            "This pull request is not one GitPerseus knows for this branch."
         );
         assert_eq!(LISTED_OPENED.lock().unwrap().len(), 1);
         // The list held is for the remote as it was: once it changes, nothing opens.

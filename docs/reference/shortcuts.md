@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-The keys memegit handles, by where they work. Keys are written as macOS shows them: ⌘ Command,
+The keys GitPerseus handles, by where they work. Keys are written as macOS shows them: ⌘ Command,
 ⇧ Shift, ⌥ Option, ⌃ Control, ↩ Return, ⎋ Esc, ⇥ Tab, ⌫ Delete (the key above Return),
 ⌦ Forward Delete (fn-⌫ on a laptop keyboard). Home, End, Page Up and Page Down are fn-←,
 fn-→, fn-↑ and fn-↓ on a laptop keyboard.
@@ -9,7 +9,7 @@ The interface knows the system it was built for (`src/platform.ts`). Where a key
 a table has a column per system: **macOS**, and **Windows and Linux**, written as those systems
 write keys (Ctrl, Shift, Alt, Enter, Esc). Elsewhere a key written with ⌘ is the same key with
 Ctrl on Windows and Linux, and the other keys (arrows, ↩, ⎋, ⇥) are the same on all three.
-memegit is not released for Windows or Linux yet; these columns say what the interface does
+GitPerseus is not released for Windows or Linux yet; these columns say what the interface does
 there.
 
 Three rules decide who gets a key:
@@ -33,7 +33,7 @@ Three rules decide who gets a key:
 | ⌘K | Ctrl+K (Ctrl+Shift+K in the terminal) | Opens the command palette. | while a dialog, confirmation or prompt is open; on a held key's repeats; during an input method's composition; with ⌥ (Alt) held; on macOS with ⌃ held, elsewhere with the Windows or Super key held |
 | ⌘Z | Ctrl+Z | Opens the undo dialog for the newest step of the active repository ([../user/undo.md](../user/undo.md)). | in a text field, the commit message, a diff or the conflict editor, the terminal or a menu; while any layer is open; on repeats; during composition; with no repository open; with ⇧ (Shift) or ⌥ (Alt) held; on macOS with ⌃ held, elsewhere with the Windows or Super key held |
 
-⇧⌘Z (Ctrl+Shift+Z) redoes nothing in memegit (`undo/shortcut.ts`). On macOS ⌃K and ⌃Z open
+⇧⌘Z (Ctrl+Shift+Z) redoes nothing in GitPerseus (`undo/shortcut.ts`). On macOS ⌃K and ⌃Z open
 nothing; on Windows and Linux the Windows (Super) key with K or Z opens nothing.
 
 On Windows the web engine's own keys do nothing: F5, Ctrl+R and Ctrl+Shift+R (reload),
@@ -53,9 +53,9 @@ The app defines no menu of its own; the window has Tauri's default macOS menu
 
 | Menu | Item | Keys |
 | --- | --- | --- |
-| memegit | Hide memegit | ⌘H |
-| memegit | Hide Others | ⌥⌘H |
-| memegit | Quit memegit | ⌘Q |
+| GitPerseus | Hide GitPerseus | ⌘H |
+| GitPerseus | Hide Others | ⌥⌘H |
+| GitPerseus | Quit GitPerseus | ⌘Q |
 | File | Close Window | ⌘W |
 | Window | Close Window | ⌘W |
 | Edit | Undo | ⌘Z |
@@ -66,9 +66,9 @@ The app defines no menu of its own; the window has Tauri's default macOS menu
 
 The Window menu's Zoom, the About item and Services have no keys. The Help menu is empty.
 
-The Edit menu's Undo and Redo are the system's text undo, not memegit's step undo. Both the
-Edit menu and memegit's step undo use ⌘Z. Which of the two receives ⌘Z first when no text
-field has the focus is decided by macOS and the web view, not by memegit's code, and has not
+The Edit menu's Undo and Redo are the system's text undo, not GitPerseus's step undo. Both the
+Edit menu and GitPerseus's step undo use ⌘Z. Which of the two receives ⌘Z first when no text
+field has the focus is decided by macOS and the web view, not by GitPerseus's code, and has not
 been confirmed. If the menu takes it, ⌘Z outside a text field may not open the undo dialog.
 
 ## Tabs

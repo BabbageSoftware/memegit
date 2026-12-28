@@ -48,8 +48,8 @@ build.` (`account::NOT_SET_UP`) and offers nothing. The permissions asked for ar
 
 Every ending is one of the app's sentences: `Could not reach GitHub. Check the connection and
 try again.`, `The code expired before it was entered on GitHub. Connect again to get a new
-one.`, `Access was not granted on GitHub, so memegit is not connected.`, `GitHub refused the
-sign-in: device flow is not enabled for memegit's GitHub app.`, `GitHub gave an answer memegit
+one.`, `Access was not granted on GitHub, so GitPerseus is not connected.`, `GitHub refused the
+sign-in: device flow is not enabled for GitPerseus's GitHub app.`, `GitHub gave an answer GitPerseus
 does not understand. Try again later.`, `Connecting to GitHub was cancelled.` None holds the
 device code, the token or anything of the request. For an unknown error code, GitHub's
 description goes into the error's detail, cleaned by `shown_text`.
@@ -92,9 +92,9 @@ Every place in the app's own code where a copy of the token exists while the app
 long it lives (copies inside libraries, such as the HTTP client's header map, the TLS buffers or
 the Security framework's return buffer, are not covered):
 
-- **The Keychain**: one generic password item, service `com.memegit.app.github`, account
+- **The Keychain**: one generic password item, service `com.gitperseus.app.github`, account
   `github.com` (`KeychainStore` in `platform/github/macos.rs`). The value is one text: a mark
-  (`memegit-github-v2`), the login name, whether the token can list repositories, and the
+  (`perseus-github-v2`), the login name, whether the token can list repositories, and the
   token, a line each (`account::stored`). It stays until a disconnect deletes it.
 - **The account's session**: the `Secret` in the `Session` of `GithubAccount`, until a
   disconnect, a new connect or an API `401`.
@@ -149,7 +149,7 @@ other network use is a Git run.
   `https://api.github.com` (the REST API). Only tests can make another (`Endpoints::local`,
   behind the `test-support` feature). The token goes only to the API host.
 - The agent (`agent`) is `https` only, follows no redirect (`max_redirects(0)`), has a
-  whole-request timeout of 20 seconds, and sends `User-Agent: memegit`. It is shared, so
+  whole-request timeout of 20 seconds, and sends `User-Agent: GitPerseus`. It is shared, so
   connections are reused. It keeps the person's proxy settings from the environment; only the
   tests' local agent turns the proxy off.
 - A `301`, `302`, `307` or `308` answer fails as `Failure::Moved`, any other `3xx` as
@@ -272,11 +272,11 @@ come only from its address, through `GithubRemote::parse`.
 
 ## The app's SSH key
 
-`crates/core/src/github/key.rs`: `memegit_ed25519` and `memegit_ed25519.pub` in the folder
+`crates/core/src/github/key.rs`: `perseus_ed25519` and `perseus_ed25519.pub` in the folder
 `ssh` next to the app's settings (`KEY_FOLDER`), folder mode `0700`, private key `0600`. It is
-made by `/usr/bin/ssh-keygen -t ed25519` with no passphrase and the comment `memegit`, never over
+made by `/usr/bin/ssh-keygen -t ed25519` with no passphrase and the comment `GitPerseus`, never over
 an existing key, under a pending name, and takes the key's names only once GitHub has accepted
-its public half (`POST /user/keys`, titled `memegit (YYYY-MM-DD)`). If adding fails the pair is
+its public half (`POST /user/keys`, titled `GitPerseus (YYYY-MM-DD)`). If adding fails the pair is
 deleted again.
 
 `GitRunner::use_ssh_key` gives the runner the private key's path. `GitRunner::ssh_command` adds
@@ -302,7 +302,7 @@ The pieces:
   startup (`AppState::prompt_notice`).
 - `crates/core/src/prompt/hub.rs` (`PromptHub`) listens on `askpass.sock`, checks each helper's
   token, shows one prompt at a time, and sends the answer back.
-- `crates/askpass/src/main.rs` (`memegit-askpass`) is the helper. It needs only the standard
+- `crates/askpass/src/main.rs` (`perseus-askpass`) is the helper. It needs only the standard
   library.
 
 How a question travels:
@@ -312,8 +312,8 @@ How a question travels:
    knows about the run (its `op_id`, the operation, the repository tab or the clone), never from
    the helper, Git's text or the interface.
 2. The child gets `GIT_ASKPASS` and `SSH_ASKPASS` (the helper), `SSH_ASKPASS_REQUIRE=force`,
-   `GIT_TERMINAL_PROMPT=0`, `MEMEGIT_ASKPASS_SOCK` and `MEMEGIT_ASKPASS_TOKEN`.
-3. Git runs `memegit-askpass "<prompt text>"`. The helper sends two frames: its token, then the
+   `GIT_TERMINAL_PROMPT=0`, `PERSEUS_ASKPASS_SOCK` and `PERSEUS_ASKPASS_TOKEN`.
+3. Git runs `perseus-askpass "<prompt text>"`. The helper sends two frames: its token, then the
    prompt text. A frame is a 4-byte big-endian length and at most `MAX_FRAME` (64 KiB) bytes.
 4. The hub refuses an unknown or ended token by closing the connection with no frame. It never
    says why.
@@ -391,8 +391,8 @@ refused.
 
 A plain plan may carry a notice, raised once per repository per app run before a foreground run
 (`SignInNotice::NotConnected`, `RepoSettings`, `PushHooks`). A sign-in run that fails after a
-refused question, or with GitHub refusing the token, ends with `memegit could not sign in to
-GitHub for this run. Connect again, or ask the organisation to allow memegit.` A push GitHub
+refused question, or with GitHub refusing the token, ends with `GitPerseus could not sign in to
+GitHub for this run. Connect again, or ask the organisation to allow GitPerseus.` A push GitHub
 refuses for want of permission ends with `GitHub refused this push: your account cannot write to
 this repository. Fork it with Fork on GitHub… on the remote's menu, then push to your fork.`
 

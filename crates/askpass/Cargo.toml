@@ -1,5 +1,5 @@
 [package]
-name = "memegit-askpass"
+name = "perseus-askpass"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [[bin]]
-name = "memegit-askpass"
+name = "perseus-askpass"
 path = "src/main.rs"
 # No unit tests in the binary; the tests in tests/ still build it (CARGO_BIN_EXE_*).
 test = false
@@ -31,6 +31,6 @@ windows-sys = { version = "0.61.2", features = [
 
 [dev-dependencies]
 # The test seams (forced eligibility, an expected question for a local listener).
-memegit-core = { workspace = true, features = ["test-support"] }
+perseus-core = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt"] }

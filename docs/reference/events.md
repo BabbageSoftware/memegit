@@ -8,7 +8,7 @@ from a change on disk to the screen, is on
 [../architecture/state-and-events.md](../architecture/state-and-events.md).
 
 Nothing in the command layer waits for an event to arrive. A failed send is printed to
-standard error (`memegit: could not send …`) or ignored, with the comment "Only fails once
+standard error (`perseus: could not send …`) or ignored, with the comment "Only fails once
 the window is gone". The interface listens to none of Tauri's built-in window events
 (`tauriEvents` in the bindings).
 
@@ -152,7 +152,7 @@ return a function that stops listening, safe to call before the listener is in p
   read only.
 - **Listener:** `changes/submodulesLeftBehind.ts` (started once, in `main.tsx`) raises one
   information notification under the repository: `Submodule <path> is not at the commit this
-  branch records. memegit does not update submodules: run "git submodule update" in the
+  branch records. GitPerseus does not update submodules: run "git submodule update" in the
   terminal.`, or `<N> submodules are not at the commits this branch records. …` for several.
 - **Carries:** the submodules' paths, the repository's own text: shown only through `oneLine`,
   never logged.
@@ -261,8 +261,8 @@ All three have the payload `{ id: Option<RepoId>, op_id: Option<String> }` and c
 | Event | Cause | Notification |
 | --- | --- | --- |
 | `GithubSignInNeeded` | GitHub is not connected, or the Keychain gave no token, and the run goes to an eligible `https://github.com/…` address; `id` is `None` for a clone | `Connect to GitHub to use HTTPS without a password.` with `Connect…`; the card does not leave by itself |
-| `GithubSignInBlocked` | the repository's own Git settings change how it connects (see [git-config.md](git-config.md#the-github-sign-in-read)); never sent for a clone | `This repository's own Git settings change how it connects. memegit will not use your GitHub sign-in here.` |
-| `GithubSignInPushBlocked` | the hooks folder holds a `pre-push` or `reference-transaction` entry; pushes only | `This repository runs its own program when you push. memegit will not use your GitHub sign-in for pushes here.` |
+| `GithubSignInBlocked` | the repository's own Git settings change how it connects (see [git-config.md](git-config.md#the-github-sign-in-read)); never sent for a clone | `This repository's own Git settings change how it connects. GitPerseus will not use your GitHub sign-in here.` |
+| `GithubSignInPushBlocked` | the hooks folder holds a `pre-push` or `reference-transaction` entry; pushes only | `This repository runs its own program when you push. GitPerseus will not use your GitHub sign-in for pushes here.` |
 
 ## Auto fetch
 

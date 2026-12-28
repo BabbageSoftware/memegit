@@ -4,29 +4,29 @@ This page lists the messages you are most likely to meet, what they mean and wha
 For the full output of a failed command, choose **Show in operation log** on its card, when the
 card has it.
 
-## memegit does not start
+## GitPerseus does not start
 
-"memegit needs Git 2.35 or newer" or "memegit cannot find Git":
+"GitPerseus needs Git 2.35 or newer" or "GitPerseus cannot find Git":
 
 1. Install Git 2.35 or newer.
 2. Choose **Retry**.
 
-"memegit could not start" shows the reason under it.
+"GitPerseus could not start" shows the reason under it.
 Fix what it names, then choose **Retry**.
 
-## memegit quits unexpectedly
+## GitPerseus quits unexpectedly
 
-memegit writes how each run started and ended to `crash.log` in its local data folder:
-`~/Library/Application Support/com.memegit.app/crash.log` on macOS,
-`%LOCALAPPDATA%\com.memegit.app\crash.log` on Windows.
-Its last lines tell whether memegit was asked to close (`exit`), crashed (`panic`,
+GitPerseus writes how each run started and ended to `crash.log` in its local data folder:
+`~/Library/Application Support/com.gitperseus.app/crash.log` on macOS,
+`%LOCALAPPDATA%\com.gitperseus.app\crash.log` on Windows.
+Its last lines tell whether GitPerseus was asked to close (`exit`), crashed (`panic`,
 `native crash`) or was ended from outside (`unclean end` at the next start, with nothing before
 it). [Building on Windows](../develop/windows.md#when-the-app-quits) explains each record.
 On Windows a `native crash` line also says whether it happened on the main thread, where that
-thread's stack is and how far it had grown, and up to 16 places in memegit's own program it was
+thread's stack is and how far it had grown, and up to 16 places in GitPerseus's own program it was
 called from (offsets, which name functions for the developers). It holds no other memory: no
 text, no passwords.
-Passwords and tokens memegit knows, and credentials in URLs, are removed from the file; it can
+Passwords and tokens GitPerseus knows, and credentials in URLs, are removed from the file; it can
 still show a repository path or your user name.
 The file never leaves your computer; attach it to a bug report yourself.
 
@@ -36,7 +36,7 @@ The file never leaves your computer; attach it to a bug report yourself.
   The folder is in no repository.
   Choose the repository's folder, or create a repository there with **New…**.
 - "<folder> is a bare repository, which has no working files to show."
-  memegit opens only repositories with a working tree.
+  GitPerseus opens only repositories with a working tree.
   Clone the bare repository and open the clone.
 - "That recent repository is no longer listed."
   Open it with **Open…** instead.
@@ -49,7 +49,7 @@ there."
 An action on that tab says "The folder <path> is missing. Close its tab, or restore the folder and
 open it again."
 
-If memegit cannot tell, the tab shows "memegit could not check whether this repository is still
+If GitPerseus cannot tell, the tab shows "GitPerseus could not check whether this repository is still
 available." with **Retry**.
 
 ## Nothing happens when I click
@@ -62,16 +62,16 @@ See [Getting started](getting-started.md#one-write-at-a-time).
 
 ## Git asks for a password and fails
 
-memegit shows Git's password and passphrase questions in its own dialog.
+GitPerseus shows Git's password and passphrase questions in its own dialog.
 If that cannot work, a notice at startup says "Git cannot ask you for a password or passphrase in
 this run, so a command that needs one fails. A credential helper or an SSH agent that already holds
 the key still works."
 Its details give the reason:
 
-- "memegit could not start its credential prompt service, so Git cannot ask for a password or
+- "GitPerseus could not start its credential prompt service, so Git cannot ask for a password or
   passphrase: a fetch, pull, push or clone that needs one fails."
-- "The credential helper memegit-askpass was not found beside memegit, so Git cannot ask for a
-  password or passphrase: a fetch, pull, push or clone that needs one fails. Reinstall memegit to
+- "The credential helper perseus-askpass was not found beside GitPerseus, so Git cannot ask for a
+  password or passphrase: a fetch, pull, push or clone that needs one fails. Reinstall GitPerseus to
   restore it."
 
 Until then, use a credential helper or an SSH agent, or run the command in the
@@ -81,26 +81,26 @@ A background fetch never asks for a password.
 If it needs one, it fails, and the status bar shows "Auto fetch failing".
 Fetch once with **Fetch** in the toolbar so that Git can ask you.
 
-## "memegit has no access to … on GitHub"
+## "GitPerseus has no access to … on GitHub"
 
 A fetch, pull or push on a GitHub remote failed, and GitHub says your sign-in cannot reach the
-repository: its organisation has not approved memegit, it uses single sign-on, or your account
-cannot see the repository (or, after a push, GitHub does not let memegit push to it). Press the notice's button, or
-the same item on the remote's menu in the side panel: **Grant access on GitHub** opens memegit's
+repository: its organisation has not approved GitPerseus, it uses single sign-on, or your account
+cannot see the repository (or, after a push, GitHub does not let GitPerseus push to it). Press the notice's button, or
+the same item on the remote's menu in the side panel: **Grant access on GitHub** opens GitPerseus's
 page in your GitHub settings, where you grant the organisation or request access (an owner of the
 organisation then has to approve it); **Sign in to the organisation** opens its single sign-on
 page; **Open on GitHub** opens the repository. Then fetch again: the warning mark on the remote
-goes once a run works. See [GitHub](github.md#when-memegit-has-no-access-to-a-repository).
+goes once a run works. See [GitHub](github.md#when-gitperseus-has-no-access-to-a-repository).
 
 ## Hooks or signing cannot find their tools
 
-memegit runs Git with your login shell's environment, so your `PATH` applies.
-If it cannot read that environment, a notice at startup says "memegit could not read your login
-shell’s environment, so Git commands run with the environment memegit was started with. Hooks,
+GitPerseus runs Git with your login shell's environment, so your `PATH` applies.
+If it cannot read that environment, a notice at startup says "GitPerseus could not read your login
+shell’s environment, so Git commands run with the environment GitPerseus was started with. Hooks,
 credential helpers and signing programs may not find their tools."
 Its details give the reason.
 
-Check that your login shell starts without errors, then quit and start memegit again.
+Check that your login shell starts without errors, then quit and start GitPerseus again.
 
 ## A commit fails
 
@@ -110,13 +110,13 @@ The most common:
 - "Git does not know who you are. …": set `user.name` and `user.email` in Git.
 - "The commit was refused, most likely by a hook; see its output.": read the hook's output.
 - A signing error ending with "Install a graphical pinentry (for example pinentry-mac) to sign
-  commits from memegit.": install a pinentry program that can ask for the passphrase in a window.
+  commits from GitPerseus.": install a pinentry program that can ask for the passphrase in a window.
 
 ## Lines cannot be staged
 
 Most refusals ask you to stage (or unstage) the whole file instead.
 A file with conflicts must be resolved first.
-When the diff changed under your selection, memegit asks you to refresh and select again: click the
+When the diff changed under your selection, GitPerseus asks you to refresh and select again: click the
 file again.
 See [Working changes](working-changes.md#when-lines-cannot-be-chosen) for each sentence.
 
@@ -154,18 +154,18 @@ The most common:
 
 ## Settings were reset
 
-If memegit could not read your settings file, it starts with the defaults.
+If GitPerseus could not read your settings file, it starts with the defaults.
 See [Where settings are kept](settings.md#where-settings-are-kept).
 
 ## A submodule did not change after a switch or a pull
 
-memegit does not update or change the files inside a submodule, even when your Git
+GitPerseus does not update or change the files inside a submodule, even when your Git
 configuration sets `submodule.recurse`.
 After you switch branches, check out a commit, pull, merge, rebase, cherry-pick or abort one of
 them, a submodule keeps the commit and the files it had, and the changes panel may list it as
 changed.
-When the action left a submodule at another commit than the branch now records, memegit says
-so once (a rebase that stops for a conflict and that you then finish may say it twice): "Submodule <path> is not at the commit this branch records. memegit does not update
+When the action left a submodule at another commit than the branch now records, GitPerseus says
+so once (a rebase that stops for a conflict and that you then finish may say it twice): "Submodule <path> is not at the commit this branch records. GitPerseus does not update
 submodules: run "git submodule update" in the terminal." (for several: "<N> submodules are not
 at the commits this branch records. …").
 A submodule that was never set up in this folder (`git submodule update --init` never ran)
@@ -177,27 +177,27 @@ To check out the commit the branch records, run `git submodule update` in the
 
 Whether a pull also fetches the submodules' new commits:
 
-- When memegit signs in to GitHub for you (a remote on `https://github.com` while GitHub is
+- When GitPerseus signs in to GitHub for you (a remote on `https://github.com` while GitHub is
   connected), the pull fetches the superproject only, never its submodules.
 - Otherwise the pull's fetch follows your Git configuration, as `git fetch` does: by default it
   fetches the submodule commits that the new superproject commits record.
 
 `git submodule update` fetches whatever is still missing.
 
-A Git hook that memegit's actions start sees `submodule.recurse` as `false`: a hook that reads
+A Git hook that GitPerseus's actions start sees `submodule.recurse` as `false`: a hook that reads
 the setting behaves as if it were off, and a `git push` the hook runs does not check or push
 submodules.
 A hook can still run `git submodule update` itself, for example a `post-checkout` hook, if you
 want submodules to follow every switch.
 
-memegit also refuses to discard a submodule, or a path inside one: open the submodule as its
+GitPerseus also refuses to discard a submodule, or a path inside one: open the submodule as its
 own repository to discard changes there.
 
 ## The terminal does not start
 
 See [Terminal](terminal.md#when-the-terminal-does-not-start).
 
-## memegit never does these
+## GitPerseus never does these
 
 - A drop, a hover or a selection never changes the repository: you always choose an action.
 - It never discards, hard-resets or drops a stash without asking first.

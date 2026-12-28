@@ -509,7 +509,7 @@ describe("Delete REMOTE/NAME", () => {
     const onClose = vi.fn();
     render(<DeleteRemoteBranchDialog bench={bench} remote="origin" name="x" oid={oid("e")} onClose={onClose} />);
     const dialog = screen.getByRole("alertdialog", { name: "Delete x on origin?" });
-    expect(dialog.textContent).toContain("This removes the branch on the server for everyone. memegit cannot undo it.");
+    expect(dialog.textContent).toContain("This removes the branch on the server for everyone. GitPerseus cannot undo it.");
     expect(dialog.textContent).toContain("Your local branch x tracks it. It is kept.");
     const button = within(dialog).getByRole("button", { name: "Delete origin/x" });
     // The default button is not the dangerous one.

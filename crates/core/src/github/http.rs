@@ -1,4 +1,4 @@
-//! The one way memegit makes an HTTPS request: to `github.com` or `api.github.com`, over
+//! The one way GitPerseus makes an HTTPS request: to `github.com` or `api.github.com`, over
 //! `https` only, with a whole-request timeout and a cap on the answer's size, never
 //! following a redirect. The answer's status and body are returned as they are; no text
 //! of the request (which may hold a secret) goes into a failure.
@@ -77,7 +77,7 @@ fn agent(https_only: bool) -> ureq::Agent {
         .http_status_as_error(false)
         .max_redirects(0)
         .timeout_global(Some(TIMEOUT))
-        .user_agent("memegit");
+        .user_agent("GitPerseus");
     // A test's server is local: a proxy from the environment must not get its
     // requests. The app keeps the person's proxy settings.
     let config = if https_only {
@@ -116,7 +116,7 @@ pub(crate) enum Failure {
     TooLarge,
 }
 
-/// The answer's headers memegit reads (the listing of repositories, see `repos`; the
+/// The answer's headers GitPerseus reads (the listing of repositories, see `repos`; the
 /// access check, see `access`, reads `x-github-sso`), by their lower-case names; every
 /// other header is dropped unread.
 const KEPT_HEADERS: [&str; 6] = [

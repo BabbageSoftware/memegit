@@ -1,6 +1,6 @@
 # Notifications
 
-memegit tells you about results and errors in three places: cards in the bottom-right corner, the
+GitPerseus tells you about results and errors in three places: cards in the bottom-right corner, the
 status bar, and the inbox under the bell.
 
 ## Cards
@@ -11,7 +11,7 @@ A card appears in the bottom-right corner, above the status bar.
 - Information has a dot and leaves by itself 6 seconds after its card shows.
   It stays while the pointer is over it or the focus is inside it.
   Information with a button on it (for example **Connect…**) stays until you dismiss it.
-  So do the two warnings memegit may show when it starts: that it could not read your login
+  So do the two warnings GitPerseus may show when it starts: that it could not read your login
   shell's environment, and that Git cannot ask you for a password in this run.
 
 At most 3 cards show at once, newest on top.
@@ -76,17 +76,17 @@ You can also choose "Show notifications" in the [command palette](command-palett
 
 ## What is kept
 
-memegit keeps the newest 50 notifications.
+GitPerseus keeps the newest 50 notifications.
 When more arrive, read ones go first.
-Notifications are not saved: they are gone when you quit memegit.
+Notifications are not saved: they are gone when you quit GitPerseus.
 
 ## Notices at startup
 
-These notices can appear when memegit starts.
+These notices can appear when GitPerseus starts.
 The first two stay until you dismiss them:
 
-- "memegit could not read your login shell’s environment, so Git commands run with the environment
-  memegit was started with. Hooks, credential helpers and signing programs may not find their
+- "GitPerseus could not read your login shell’s environment, so Git commands run with the environment
+  GitPerseus was started with. Hooks, credential helpers and signing programs may not find their
   tools."
 - "Git cannot ask you for a password or passphrase in this run, so a command that needs one fails. A
   credential helper or an SSH agent that already holds the key still works."

@@ -37,7 +37,7 @@ What each step proves:
   which Tauri's macro builds and moves into `spawn`, nor a future handed to `spawn`, nor large
   locals held across an await. What guards those on Windows is the exe check
   (`scripts/check-windows-exe.mjs`, see "The main thread's stack" in `docs/develop/windows.md`),
-  which fails on any stack frame over 256 KiB in the built `memegit.exe`.
+  which fails on any stack frame over 256 KiB in the built `perseus.exe`.
 - `node scripts/third-party-notices.mjs --check`: the committed third-party notices file is what
   the dependencies make it (see "The third-party notices" below). It runs `cargo metadata
   --offline` for each target the app is built for (the two Mac targets and
@@ -57,7 +57,7 @@ so neither half reads what the other writes." The rust half runs its steps one a
   step of that half prints `not run`. The other half runs to its end.
 - Each step prints one line as it ends: its half, `ok` or `FAILED`, its wall time, its command.
 - Each half writes its output to its own log, in a folder made under `$TMPDIR` (or `/tmp`) named
-  `memegit-check.XXXXXX`. A passing run removes the folder. A failing run keeps it.
+  `perseus-check.XXXXXX`. A passing run removes the folder. A failing run keeps it.
 - A run that ends (not one that is interrupted) prints the test counts it found: Vitest's
   `Test Files` and `Tests` lines, each cargo `test result:` line, and a total of the cargo lines'
   passed, failed and ignored.
@@ -143,7 +143,7 @@ Tests do not reach the Rust side. They replace `src/ipc/bindings.ts` with `vi.mo
 - `src/test/clock.ts` (`passArming`) moves `Date` past the arming delay of the dialogs shown.
 
 More on the interface's tests, including the performance tests that time only with
-`MEMEGIT_PERF=1`, is in [../architecture/interface.md](../architecture/interface.md) ("Tests and
+`PERSEUS_PERF=1`, is in [../architecture/interface.md](../architecture/interface.md) ("Tests and
 stand-ins").
 
 ## Rust tests
@@ -158,10 +158,10 @@ for all of them, in place of one program per file". Each file in the folder is a
 - Run one file's tests by filter:
 
   ```sh
-  cargo test -p memegit-core --test it <module>::
+  cargo test -p perseus-core --test it <module>::
   ```
 
-  For example `cargo test -p memegit-core --test it index_ops::` runs the tests in
+  For example `cargo test -p perseus-core --test it index_ops::` runs the tests in
   `tests/it/index_ops.rs`.
 - Add a test file: write `tests/it/<module>.rs`, then add one line `mod <module>;` to
   `tests/it/main.rs`. "Everything else lives here: a new file is one `mod` line below."
@@ -183,7 +183,7 @@ file's header says which:
 | `tests/undo_remote_global.rs` | The same: it points this process's `GIT_CONFIG_GLOBAL` at the test's file. |
 | `tests/auto_resolve_cache.rs` | "the cache is one per process, and no other test may fill it meanwhile." |
 
-Run one with `cargo test -p memegit-core --test <name>`, for example `--test terminal`.
+Run one with `cargo test -p perseus-core --test <name>`, for example `--test terminal`.
 
 ### `tests/common/`: `TestRepo` and the clean Git environment
 
@@ -277,9 +277,9 @@ Some tests are marked `#[ignore]` and do not run in `cargo test --workspace`:
   `depth_hidden_tests.rs`: depth hidden in strings and comments in every ending, at the size cap,
   and the vendored library's depth counter on the production stack). After any change to the
   vendored crates (`vendor/`) or to `crates/core/src/resolve/`, run
-  `cargo test -p memegit-core --lib resolve:: -- --ignored`. The measurements in
+  `cargo test -p perseus-core --lib resolve:: -- --ignored`. The measurements in
   `depth_tests.rs` (`measure`, `measure_counted` and others) run only with
-  `MEMEGIT_DEPTH_MEASURE=1` set.
+  `PERSEUS_DEPTH_MEASURE=1` set.
 
 ### The feature `test-support`
 
@@ -301,10 +301,10 @@ build of the app".
   with `env_clear`.
 - The app crate's tests are `#[cfg(test)]` modules in `src-tauri/src/` (`lib.rs`, `measure.rs`,
   `settings.rs`, `state.rs`, `prompts.rs`, `auto_fetch.rs` and several of `commands/`). Run them
-  with `cargo test -p memegit --lib`. The binary has no tests (`test = false`).
+  with `cargo test -p perseus --lib`. The binary has no tests (`test = false`).
 - `crates/askpass/tests/` holds four programs: `push_denied.rs`, `remote_prompt.rs`,
   `roundtrip.rs`, `sign_in.rs`.
-- `crates/fixtures/tests/generate.rs` runs the real `memegit-fixtures` binary at small sizes and
+- `crates/fixtures/tests/generate.rs` runs the real `perseus-fixtures` binary at small sizes and
   checks the repositories it writes (see [fixtures.md](fixtures.md)).
 
 ## The generated bindings
@@ -317,7 +317,7 @@ build of the app".
   file and fails when the committed file differs: "src/ipc/bindings.ts is stale: run `npm run
   bindings`". It runs in `cargo test --workspace`, so `npm run check` fails on stale bindings.
 - `npm run bindings` is `node scripts/bindings.mjs`, which runs
-  `cargo test -p memegit --lib bindings_are_current` from the repository root with
+  `cargo test -p perseus --lib bindings_are_current` from the repository root with
   `UPDATE_BINDINGS=1`. With `UPDATE_BINDINGS` set, the test writes the file instead of comparing
   it. A Node script, so the command also runs where npm's shell is `cmd.exe` (Windows).
 

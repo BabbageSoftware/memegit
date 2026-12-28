@@ -198,10 +198,10 @@ test("state words for every state", () => {
   expect(cannotText("NothingToUndo")).toBe("nothing to undo");
   expect(cannotText("UndoOfUndo")).toBe("an undo cannot be undone");
   // The secret may be in the address or in any other setting of the remote: neutral words, as the core's.
-  expect(cannotText("AddressHeldPassword")).toBe("a setting of the remote held a password, so memegit did not keep it");
-  expect(cannotText("NameOutsideRule")).toBe("the remote's name is outside memegit's name rule, so memegit kept nothing to undo it by");
-  expect(cannotText("SettingNotText")).toBe("a setting of the remote is not text, so memegit could not keep it as it is");
-  expect(cannotText("UpstreamNotKept")).toBe("the earlier upstream was not one memegit can put back");
+  expect(cannotText("AddressHeldPassword")).toBe("a setting of the remote held a password, so GitPerseus did not keep it");
+  expect(cannotText("NameOutsideRule")).toBe("the remote's name is outside GitPerseus's name rule, so GitPerseus kept nothing to undo it by");
+  expect(cannotText("SettingNotText")).toBe("a setting of the remote is not text, so GitPerseus could not keep it as it is");
+  expect(cannotText("UpstreamNotKept")).toBe("the earlier upstream was not one GitPerseus can put back");
   expect(cannotText({ PartOfFinished: "Rebase" })).toBe("part of the finished rebase");
   expect(cannotText({ Aborted: "Merge" })).toBe("aborted: nothing to undo");
   expect(cannotText({ EndedBy: { title: "another program" } })).toBe("ended by another program");
@@ -212,7 +212,7 @@ test("state words for every state", () => {
   expect(cannotText("UncommittedChanges")).toBe("there were uncommitted changes");
   expect(cannotText("DataGone")).toBe("the data is gone (Git removed it)");
   expect(cannotText("NotSupported")).toBe("not supported here");
-  expect(cannotText("NoCopy")).toBe("memegit could not keep a copy");
+  expect(cannotText("NoCopy")).toBe("GitPerseus could not keep a copy");
   expect(cannotText("ChangedInSettings")).toBe("change it in Git flow settings");
 
   expect(waitText("StepAbove")).toBe("undo the step above first");
@@ -230,7 +230,7 @@ test("cover words", () => {
   expect(coverText({ TooLarge: { megabytes: 312 } })).toBe("the changes are too large to keep a copy (312 MB)");
   expect(coverText({ TooManyFiles: { files: 6200 } })).toBe("the changes are too many files to keep a copy (6200 files)");
   expect(coverText("NotSupported")).toBe("undo is not supported in a repository with a sparse checkout or a split index");
-  expect(coverText("NoCopy")).toBe("memegit could not keep a copy");
+  expect(coverText("NoCopy")).toBe("GitPerseus could not keep a copy");
 });
 
 test("target labels and blocked texts", () => {

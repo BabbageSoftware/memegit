@@ -677,7 +677,7 @@ mod tests {
     /// where it does (Windows); the refusal reaches the command.
     #[test]
     fn without_a_hooks_path_the_run_is_plain_or_refused_with_the_reason() {
-        let why = "memegit's empty hooks folder is not empty: C:\\x\\no-hooks".to_string();
+        let why = "GitPerseus's empty hooks folder is not empty: C:\\x\\no-hooks".to_string();
         assert_eq!(without_hooks_path(why.clone(), false), NetPlan::default());
         let refused = without_hooks_path(why.clone(), true);
         assert_eq!(refused.refusal.as_deref(), Some(why.as_str()));

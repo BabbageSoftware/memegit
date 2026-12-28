@@ -1,9 +1,9 @@
 /**
  * The cost of a graph frame's text: 40 rows drawn 10,000 times, each with a subject long enough
  * to be cut, an author and a date (half of them older than four weeks). The timing runs only
- * when asked (`MEMEGIT_PERF=1`), as a measurement, never a gate:
+ * when asked (`PERSEUS_PERF=1`), as a measurement, never a gate:
  *
- *   MEMEGIT_PERF=1 npx vitest run src/features/graph/draw.perf.test.ts
+ *   PERSEUS_PERF=1 npx vitest run src/features/graph/draw.perf.test.ts
  *
  * What always runs: a frame drawn again over the same rows draws the same texts.
  */
@@ -70,7 +70,7 @@ test("a frame drawn again over the same rows draws the same texts", () => {
   expect(b).toEqual(a);
 });
 
-test.skipIf(!process.env.MEMEGIT_PERF)("40 rows × 10,000 frames", () => {
+test.skipIf(!process.env.PERSEUS_PERF)("40 rows × 10,000 frames", () => {
   const frame = input(null);
   for (let i = 0; i < 500; i++) drawGraph(frame);
   const runs: number[] = [];

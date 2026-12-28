@@ -339,7 +339,13 @@ pub(crate) fn stored_address(config: &gix::config::File, name: &str) -> Option<S
 /// The configuration key that holds the person's choice of active remote, in the
 /// repository's own configuration. Its value is never passed to Git: it is only compared
 /// with the configured remotes' names.
-pub const ACTIVE_REMOTE_KEY: &str = "memegit.activeRemote";
+pub const ACTIVE_REMOTE_KEY: &str = "perseus.activeRemote";
+
+/// The key the app wrote before its rename (memegit, up to 0.2.2), read in place of
+/// [`ACTIVE_REMOTE_KEY`] while that one is absent, exactly as that one is read: from the
+/// repository's own configuration, and only compared with the configured remotes' names.
+/// Never written nor removed: another copy of the old app may still use it.
+pub const OLD_ACTIVE_REMOTE_KEY: &str = "memegit.activeRemote";
 
 /// Whether configured remote `name` can be the active remote: not empty, not starting with
 /// `-` (Git could read it as an option), and not `.` (Git reads `branch.<b>.remote = .` as
@@ -375,9 +381,23 @@ pub(crate) fn active_remote(gix: &gix::Repository, names: &[String]) -> Option<S
     choose_active_remote(chosen_remote(gix).as_deref(), names)
 }
 
-/// The value of [`ACTIVE_REMOTE_KEY`] the resolver reads ([`active_remote`]) when it is
-/// UTF-8. Untrusted: only compared with the configured remotes' names.
+/// The value the resolver reads ([`active_remote`]) when it is UTF-8: [`ACTIVE_REMOTE_KEY`]'s,
+/// or, while that key is absent from the repository's own configuration,
+/// [`OLD_ACTIVE_REMOTE_KEY`]'s. Untrusted: only compared with the configured remotes' names.
 pub(crate) fn chosen_remote(gix: &gix::Repository) -> Option<String> {
+    let snapshot = gix.config_snapshot();
+    let own = |key: &str| {
+        snapshot.plumbing().string_filter(key, |meta| {
+            meta.source == gix::config::Source::Local && meta.level == 0
+        })
+    };
+    let chosen = own(ACTIVE_REMOTE_KEY).or_else(|| own(OLD_ACTIVE_REMOTE_KEY))?;
+    String::from_utf8(chosen.into()).ok()
+}
+
+/// The value of [`ACTIVE_REMOTE_KEY`] alone in the repository's own configuration, when it
+/// is UTF-8 (never the old key's): what a write that removes the key acts on. Untrusted.
+pub(crate) fn chosen_remote_new_key(gix: &gix::Repository) -> Option<String> {
     let chosen = gix
         .config_snapshot()
         .plumbing()

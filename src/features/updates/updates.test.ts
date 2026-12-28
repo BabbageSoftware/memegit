@@ -33,7 +33,7 @@ test("the first start asks once whether updates install automatically, and the a
   commands.settingsSetAutoUpdate.mockResolvedValue(null);
   startUpdates();
   await settle();
-  const asked = notifications().find((n) => n.message.startsWith("Install new versions of memegit automatically?"));
+  const asked = notifications().find((n) => n.message.startsWith("Install new versions of GitPerseus automatically?"));
   expect(asked?.action?.label).toBe("Install automatically");
   expect(asked?.also?.label).toBe("Ask me first");
   expect(asked?.leaves).toBe(false);
@@ -58,7 +58,7 @@ test("without automatic updates a new version is announced with Update now, and 
   await look();
   const [n] = notifications();
   expect(notifications()).toHaveLength(1);
-  expect(n.message).toBe("memegit 0.2.0 is available. You have 0.1.0.");
+  expect(n.message).toBe("GitPerseus 0.2.0 is available. You have 0.1.0.");
   expect(n.detail).toBe("Faster graphs.");
   expect(n.count).toBe(2);
   expect(commands.updateDownload).not.toHaveBeenCalled();
@@ -75,7 +75,7 @@ test("with automatic updates a new version is downloaded once and said to instal
   expect(commands.updateDownload).toHaveBeenCalledTimes(1);
   const [n] = notifications();
   expect(notifications()).toHaveLength(1);
-  expect(n.message).toBe("memegit 0.2.0 is ready. It installs when you quit memegit.");
+  expect(n.message).toBe("GitPerseus 0.2.0 is ready. It installs when you quit GitPerseus.");
   expect(n.action?.label).toBe("Restart now");
 });
 
@@ -87,7 +87,7 @@ test("a failed look is not a notice; a failed download is", async () => {
   expect(warn).toHaveBeenCalled();
   commands.updateCheck.mockResolvedValue(found);
   commands.settingsGet.mockResolvedValue(settings(true));
-  commands.updateDownload.mockRejectedValue({ kind: "Io", message: "Could not download the new version of memegit: 404" });
+  commands.updateDownload.mockRejectedValue({ kind: "Io", message: "Could not download the new version of GitPerseus: 404" });
   await look();
   expect(notifications().map((n) => n.kind)).toEqual(["error"]);
   warn.mockRestore();

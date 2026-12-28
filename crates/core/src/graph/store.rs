@@ -267,7 +267,7 @@ impl GraphStore {
         Self::spawn(repo, Mode::Exact, options, on_progress)
     }
 
-    /// `GraphStore::spawn_with`, the walk on a new thread named `memegit-graph`.
+    /// `GraphStore::spawn_with`, the walk on a new thread named `perseus-graph`.
     fn spawn(
         repo: &Repo,
         mode: Mode,
@@ -276,7 +276,7 @@ impl GraphStore {
     ) -> Self {
         Self::spawn_with(repo, mode, options, on_progress, |walk| {
             std::thread::Builder::new()
-                .name("memegit-graph".into())
+                .name("perseus-graph".into())
                 .spawn(walk)
                 .map(|handle| handle.thread().clone())
         })
@@ -807,7 +807,7 @@ impl<'scope, 'env, F: Fn(GraphLen) + Send> Reporter<'scope, 'env, F> {
             let (trail, shared) = (self.trail, self.shared);
             // Without a timer a report held back waits for the next one, as before.
             let _ = std::thread::Builder::new()
-                .name("memegit-graph-report".into())
+                .name("perseus-graph-report".into())
                 .spawn_scoped(self.scope, move || trail.run_timer(shared));
         }
         self.trail.wake.notify_all();

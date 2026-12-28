@@ -312,13 +312,13 @@ describe("the hover card", () => {
   });
 
   test("a cut local pill's card shows it whole, the local mark first, and no line of where", async () => {
-    rowsAt = (i) => (i === 3 ? row(3, [local("2026-12-21-memegit-look")]) : row(i));
+    rowsAt = (i) => (i === 3 ? row(3, [local("2026-12-21-perseus-look")]) : row(i));
     await show(() => refsOf(true), 100);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     move(20, 3 * ROW_HEIGHT + 10);
     await wait(120);
     const pill = card()!.querySelector<HTMLElement>("[data-label-index]")!;
-    expect(pill.textContent).toBe("2026-12-21-memegit-look");
+    expect(pill.textContent).toBe("2026-12-21-perseus-look");
     expect(pill.firstElementChild!.querySelector("svg path")!.getAttribute("d")).toBe(LOCAL_GLYPH);
     expect(card()!.querySelectorAll("[data-where]")).toHaveLength(0);
   });

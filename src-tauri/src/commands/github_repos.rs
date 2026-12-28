@@ -22,14 +22,14 @@
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use memegit_core::github::pulls::GithubRepo;
-use memegit_core::github::repos_write::{self, Clock, Pace, Related, RepoProblem, Waited};
-use memegit_core::github::{Endpoints, GithubAccount, Secret, key, web};
-use memegit_core::watch::ChangeScope;
-use memegit_core::write::CancelToken;
-use memegit_core::write::progress::Progress;
-use memegit_core::write::runner::SIGN_IN_FAILED;
-use memegit_core::{CoreError, ErrorKind, Repo, Result};
+use perseus_core::github::pulls::GithubRepo;
+use perseus_core::github::repos_write::{self, Clock, Pace, Related, RepoProblem, Waited};
+use perseus_core::github::{Endpoints, GithubAccount, Secret, key, web};
+use perseus_core::watch::ChangeScope;
+use perseus_core::write::CancelToken;
+use perseus_core::write::progress::Progress;
+use perseus_core::write::runner::SIGN_IN_FAILED;
+use perseus_core::{CoreError, ErrorKind, Repo, Result};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
@@ -74,7 +74,7 @@ fn private_by_default() -> bool {
 pub struct Publish {
     /// The tab of the repository to publish.
     pub id: RepoId,
-    /// The remote to add; refused unless it is a name memegit adds and not taken
+    /// The remote to add; refused unless it is a name GitPerseus adds and not taken
     /// (`repos_write::check_new_remote`).
     pub remote: String,
 }
@@ -211,7 +211,7 @@ pub async fn github_create(
 ///
 /// Refused before anything is made, among other checks: no sign-in or no `repo`
 /// permission, a `remote` that is not, byte for byte, a configured remote with a GitHub
-/// address, and a `name` that is not one memegit adds or is taken. The request runs
+/// address, and a `name` that is not one GitPerseus adds or is taken. The request runs
 /// outside every write turn and is logged as `Fork OWNER/NAME on GitHub`; the remote is
 /// added last, as an ordinary step, so `RepoChanged` is sent only when the fork ended
 /// well.
@@ -615,7 +615,7 @@ fn open(state: &AppState, id: RepoId, what: &Open) -> Result<()> {
 
 /// The login of a sign-in that can create and fork (GitHub granted `repo`); refused
 /// otherwise, before anything is made.
-fn able(signed: Option<memegit_core::github::account::SignedIn>) -> Result<Option<String>> {
+fn able(signed: Option<perseus_core::github::account::SignedIn>) -> Result<Option<String>> {
     match signed {
         None => Err(problem_error(RepoProblem::SignedOut, "", "")),
         Some(s) if !s.can_list => Err(problem_error(RepoProblem::NoPermission, "", "")),
@@ -713,9 +713,9 @@ impl<'a> Logged<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memegit_core::github::test_server::{Reply, Seen, TestServer};
-    use memegit_core::github::{MemoryStore, SecretStore};
-    use memegit_core::read::upstream::{Upstream, upstream_of};
+    use perseus_core::github::test_server::{Reply, Seen, TestServer};
+    use perseus_core::github::{MemoryStore, SecretStore};
+    use perseus_core::read::upstream::{Upstream, upstream_of};
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::path::Path;
@@ -839,17 +839,17 @@ mod tests {
         env: &HashMap<String, String>,
         before: impl FnOnce(&AppState),
     ) -> App {
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         before(&state);
-        state.start_writes(memegit_core::write::EnvSource::fixed(env.clone()), |_| {});
+        state.start_writes(perseus_core::write::EnvSource::fixed(env.clone()), |_| {});
         let store = Arc::new(MemoryStore::default());
         match account {
             Account::None => {}
             Account::CannotList => store
-                .save(&format!("memegit-github-v2\nocto-me\n-\n{TOKEN}"))
+                .save(&format!("perseus-github-v2\nocto-me\n-\n{TOKEN}"))
                 .unwrap(),
             Account::Signed => store
-                .save(&format!("memegit-github-v2\nocto-me\nrepo\n{TOKEN}"))
+                .save(&format!("perseus-github-v2\nocto-me\nrepo\n{TOKEN}"))
                 .unwrap(),
         }
         state.use_github_store(
@@ -1000,7 +1000,7 @@ mod tests {
         let github = a.state.github();
         github.repos_start(false).unwrap();
         let start = Instant::now();
-        while github.repos_read(0).state == memegit_core::github::ListState::Loading {
+        while github.repos_read(0).state == perseus_core::github::ListState::Loading {
             assert!(start.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1119,12 +1119,12 @@ mod tests {
     #[test]
     fn a_refused_folder_is_named_in_one_line() {
         let tmp = tempfile::tempdir().unwrap();
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         let gone = tmp.path().join("g\no\u{202E}ne");
         state.create_folder_picked(gone.clone());
         let e = checked_folder(&state, gone.to_str().unwrap()).unwrap_err();
         let crossed = |e: &CoreError| serde_json::to_value(e).unwrap()["message"].clone();
-        let name = memegit_core::one_line(gone.to_str().unwrap());
+        let name = perseus_core::one_line(gone.to_str().unwrap());
         assert!(name.ends_with(r"/g\no\u{202e}ne"), "{name}");
         assert_eq!(crossed(&e), format!("The folder {name} does not exist."));
 
@@ -1132,7 +1132,7 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         state.create_folder_picked(repo.clone());
         let e = checked_folder(&state, repo.to_str().unwrap()).unwrap_err();
-        let name = memegit_core::one_line(repo.to_str().unwrap());
+        let name = perseus_core::one_line(repo.to_str().unwrap());
         assert!(name.ends_with(r"/r\ne\u{202e}po"), "{name}");
         assert_eq!(
             crossed(&e),
@@ -1414,7 +1414,7 @@ mod tests {
 
     #[test]
     fn a_publish_push_the_sign_in_cannot_answer_is_sign_in_failed_saying_what_exists() {
-        use memegit_core::prompt::PromptHub;
+        use perseus_core::prompt::PromptHub;
         let server = TestServer::start(vec![created()]);
         let repos = Repos::new();
         // Git may speak HTTP to the one listener on 127.0.0.1 this test starts.
@@ -1450,8 +1450,8 @@ mod tests {
         assert_eq!(
             err.message,
             "octo-me/app was created on GitHub, but the push failed. Push again from the \
-             toolbar. memegit could not sign in to GitHub for this run. Connect again, or ask \
-             the organisation to allow memegit."
+             toolbar. GitPerseus could not sign in to GitHub for this run. Connect again, or ask \
+             the organisation to allow GitPerseus."
         );
         assert_eq!(err.detail, None, "nothing of Git's");
         let entry = err.log_entry.expect("the push's log entry");
@@ -1862,7 +1862,7 @@ mod tests {
             ]
         );
         // The active remote not on GitHub: no commit opens.
-        repos.at(&["config", "memegit.activeRemote", "local"]);
+        repos.at(&["config", "perseus.activeRemote", "local"]);
         assert!(open(&a.state, a.id, &Open::Commit { oid: oid.into() }).is_err());
         assert_eq!(OPENED.lock().unwrap().len(), 4);
     }

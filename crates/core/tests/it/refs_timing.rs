@@ -1,14 +1,14 @@
 //! How long the references read takes: on the benchmark fixtures, and on a repository with
 //! 200 branches and 20 linked worktrees. Ignored by default (it measures, it asserts
 //! nothing); run with
-//! `cargo test -p memegit-core --release --test it refs_timing -- --ignored --nocapture`.
+//! `cargo test -p perseus-core --release --test it refs_timing -- --ignored --nocapture`.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::common::TestRepo;
-use memegit_core::Repo;
-use memegit_core::read::refs;
+use perseus_core::Repo;
+use perseus_core::read::refs;
 
 /// The median of `runs` reads of `repo`'s references, after one warm-up read.
 fn median(repo: &Repo, runs: usize) -> Duration {

@@ -15,7 +15,7 @@
  * and Left / Right on the line, fold and open it. A remote's line has a menu and a
  * double-click (both handed to the owner), no click, and is neither dragged nor dropped
  * on. A remote branch that belongs to no configured remote comes after the last remote,
- * flat, with its full name. A remote memegit's GitHub sign-in cannot reach (an access
+ * flat, with its full name. A remote GitPerseus's GitHub sign-in cannot reach (an access
  * finding the core holds after a failed run, `github/access.ts`) shows a warning mark after
  * its name, its tip the finding's headline; its menu offers the finding's button.
  *
@@ -386,7 +386,7 @@ export function RefsPanel({ repoId, onJump, onError, onRefs, onMenu, onAddRemote
   const filtered = text !== "";
   // The sections no fold changes, built apart: a fold rebuilds LOCAL's and REMOTE's lines only.
   const rest = useMemo(() => (kept ? restLines(kept, acts, hasMenu, hasSwitch) : null), [kept, hasMenu, hasSwitch]);
-  // The remotes memegit's GitHub sign-in cannot reach, as the core found after a failed run.
+  // The remotes GitPerseus's GitHub sign-in cannot reach, as the core found after a failed run.
   const marks = useAccessMarks(repoId);
   const built = useMemo(
     () => (kept && grouped && rest ? lines(kept, grouped, rest, numbers, filtered ? foldsFiltered : folds, filtered, acts, hasMenu, hasSwitch, marks) : null),

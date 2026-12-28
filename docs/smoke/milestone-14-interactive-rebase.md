@@ -9,8 +9,8 @@ it describes. If something looks different, write down what you saw next to the 
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/GitPerseus.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
 - Three small repositories made for this session. Copy these lines into Terminal as they
@@ -18,7 +18,7 @@ You need:
   settings are not used or changed.
 
   ```sh
-  mkdir -p ~/Desktop/memegit-smoke-14 && cd ~/Desktop/memegit-smoke-14
+  mkdir -p ~/Desktop/perseus-smoke-14 && cd ~/Desktop/perseus-smoke-14
 
   # tidy: main, and feature/login four commits ahead, two of them pushed.
   git init -q --bare -b main origin.git
@@ -53,7 +53,7 @@ You need:
   cd ..
   ```
 
-Open `tidy`, `clash` and `long` in memegit (File > Open, or drag each folder onto the
+Open `tidy`, `clash` and `long` in GitPerseus (File > Open, or drag each folder onto the
 window).
 
 ## 1. The two ways in
@@ -81,10 +81,10 @@ window).
 - [ ] Choose the second palette row: the branches, remote branches and tags are listed.
   Choose `main`: the dialog opens onto `main`. Cancel.
 - [ ] Right-click the `Start` commit in `clash` after switching `clash` to a detached
-  HEAD (`git -C ~/Desktop/memegit-smoke-14/clash switch -q --detach topic`):
+  HEAD (`git -C ~/Desktop/perseus-smoke-14/clash switch -q --detach topic`):
   `Rebase interactively from here…` is disabled and says `HEAD is not on a branch.
   Switch to a branch to rebase its commits interactively.` Switch
-  back: `git -C ~/Desktop/memegit-smoke-14/clash switch -q topic`.
+  back: `git -C ~/Desktop/perseus-smoke-14/clash switch -q topic`.
 
 ## 2. The dialog's keys and looks
 
@@ -130,9 +130,9 @@ Trailing spaces stay too.
 
 - [ ] Press `Rebase`. No editor window opens. The graph shows `feature/login` one commit
   ahead of `Start`, whose subject is `Add the login form`.
-- [ ] In Terminal: `git -C ~/Desktop/memegit-smoke-14/tidy log -1 --format=%B | cat -A`
+- [ ] In Terminal: `git -C ~/Desktop/perseus-smoke-14/tidy log -1 --format=%B | cat -A`
   shows the message byte for byte, the `#` line and the three trailing spaces included.
-- [ ] `git -C ~/Desktop/memegit-smoke-14/tidy show --stat HEAD` lists `form.txt` and
+- [ ] `git -C ~/Desktop/perseus-smoke-14/tidy show --stat HEAD` lists `form.txt` and
   `typo.txt`, not `debug.txt`.
 - [ ] The operation log (Cmd+Shift+L) has one entry, `Rebase 4 commits of feature/login
   interactively`; its command and output show no message text.
@@ -157,7 +157,7 @@ In `clash`, open `Rebase interactively from here…` on `Two` and drag `Three` b
   the rebase finishes. No editor window opens at any point. (Taking `Branch being rebased
   onto` instead resolves to no change: Git then makes no commit there, and the commit
   goes.)
-- [ ] Finish with `Continue` on each stop. `git -C ~/Desktop/memegit-smoke-14/clash log
+- [ ] Finish with `Continue` on each stop. `git -C ~/Desktop/perseus-smoke-14/clash log
   --format=%B topic` shows each message as it was, with no `# Conflicts` lines.
 - [ ] Cmd+Z: the branch is back where it was.
 - [ ] Again, set `Other file` to `Reword` with the message `Reworded while stopped`, keep
@@ -177,17 +177,17 @@ In `clash`, open `Rebase interactively from here…` on `Two` and drag `Three` b
 - [ ] Again with `Other file` squashed into `Two`. At the stop on `Two`, take
   `Your commit`, mark it resolved, type `By hand` in the commit box and press `Commit`.
   Then press `Continue`: nothing is asked. The result has `Three` and `By hand`, and
-  `git -C ~/Desktop/memegit-smoke-14/clash show --stat HEAD` lists `b.txt` (the squashed
+  `git -C ~/Desktop/perseus-smoke-14/clash show --stat HEAD` lists `b.txt` (the squashed
   commit folded into the one made by hand). Cmd+Z.
 - [ ] At any stop, change a tracked file in Terminal without staging it
-  (`echo x >> ~/Desktop/memegit-smoke-14/clash/a.txt` after resolving), then press
+  (`echo x >> ~/Desktop/perseus-smoke-14/clash/a.txt` after resolving), then press
   `Continue`. Git refuses, and the app says
   `Stage your changes or discard them, then continue.`; the banner still shows the same
-  step. Undo the change (`git -C ~/Desktop/memegit-smoke-14/clash checkout -- a.txt`) and
+  step. Undo the change (`git -C ~/Desktop/perseus-smoke-14/clash checkout -- a.txt`) and
   `Continue`.
 - [ ] Again, and on the first stop press `Abort`. The branch, the files and the graph are
-  as before the rebase. `ls ~/Desktop/memegit-smoke-14/clash/.git` lists no
-  `memegit-rebase` folder and no `rebase-merge` folder.
+  as before the rebase. `ls ~/Desktop/perseus-smoke-14/clash/.git` lists no
+  `perseus-rebase` folder and no `rebase-merge` folder.
 
 ## 5. Refusals
 
@@ -195,18 +195,18 @@ In `clash`, open `Rebase interactively from here…` on `Two` and drag `Three` b
   main…`: the footer says `Commit or stash your changes first.` and `Rebase` is disabled.
   Undo the change. An untracked new file does not block it.
 - [ ] Open the dialog, then in Terminal run
-  `git -C ~/Desktop/memegit-smoke-14/tidy commit -q --allow-empty -m "Behind your back"`,
+  `git -C ~/Desktop/perseus-smoke-14/tidy commit -q --allow-empty -m "Behind your back"`,
   then press `Rebase` in the dialog: the button reads `Rebasing…` for a moment, then the
   dialog itself says `The branch changed since you opened this. Open it again.`, stays
   open with the lines, actions and typed messages as they were, and nothing ran.
   While `Rebasing…` shows, nothing in the dialog can be changed and Cancel is disabled.
 - [ ] In `long`, right-click `Commit 1`: the dialog says
-  `That is more than 200 commits. memegit rebases up to 200 interactively.` and offers no
+  `That is more than 200 commits. GitPerseus rebases up to 200 interactively.` and offers no
   `Rebase`.
-- [ ] Make a merge in `tidy` (`git -C ~/Desktop/memegit-smoke-14/tidy merge -q --no-ff
+- [ ] Make a merge in `tidy` (`git -C ~/Desktop/perseus-smoke-14/tidy merge -q --no-ff
   --no-edit main` after a commit on `main`), then right-click the merge commit:
   `Rebase interactively from here…` is disabled with `These commits include a merge.
-  memegit does not rebase merges interactively.` Choosing it on a commit below the merge
+  GitPerseus does not rebase merges interactively.` Choosing it on a commit below the merge
   shows the same sentence in the dialog.
 - [ ] While the `clash` rebase is stopped (section 4), opening the dialog from either
   menu shows `A rebase is in progress. Continue or abort it first.` and no `Rebase`.
@@ -222,7 +222,7 @@ In `clash`, open `Rebase interactively from here…` on `Two` and drag `Three` b
 In `tidy`, set these in the repository only, then repeat section 3's first run:
 
 ```sh
-cd ~/Desktop/memegit-smoke-14/tidy
+cd ~/Desktop/perseus-smoke-14/tidy
 git config rebase.autoSquash true
 git config rebase.autoStash true
 git config rebase.updateRefs true
@@ -264,7 +264,7 @@ git config rebase.rebaseMerges true
   `A hook or signing refused the message you typed for this commit, which Git made with
   its old message: Continue to try the message again, Skip to keep the commit with its old
   message, or Abort to end the rebase.` Press `Continue`: the same sentence again, and
-  nothing is asked. Run `touch ~/Desktop/memegit-smoke-14/tidy/.git/accept` and press
+  nothing is asked. Run `touch ~/Desktop/perseus-smoke-14/tidy/.git/accept` and press
   `Continue` until the rebase finishes. `git log --format=%s main..` shows
   `More of the form` and `Form and typo`, and `git show --stat` of `Form and typo` lists
   `typo.txt`. Cmd+Z, then `rm .git/hooks/commit-msg .git/accept`.
@@ -276,14 +276,14 @@ git config rebase.rebaseMerges true
   the message `More of the form`, and press `Rebase`. The dialog shows the same sentence as
   above; close it with Escape and `Discard`. The banner says the same refusal sentence.
   Press `Continue`: the same sentence again, and nothing is asked. Run
-  `touch ~/Desktop/memegit-smoke-14/tidy/.git/accept` and press `Continue`. The rebase
+  `touch ~/Desktop/perseus-smoke-14/tidy/.git/accept` and press `Continue`. The rebase
   finishes, and `git log --format=%s main..` shows `Fix the typo in the login error`,
   `More of the form`, `Add login form`, `Debug printing OK`. Cmd+Z, then
   `rm .git/hooks/commit-msg .git/accept`.
 - [ ] **Needs a real signing key** (skip it if you have none; do not make one for this):
   in `tidy`, `git config commit.gpgSign true` (with your usual `user.signingKey`, and
   `gpg.format` if you sign with SSH). Reword one commit and squash two others, `Rebase`.
-  `git -C ~/Desktop/memegit-smoke-14/tidy log --show-signature -3` shows a good signature
+  `git -C ~/Desktop/perseus-smoke-14/tidy log --show-signature -3` shows a good signature
   on each rewritten commit, and the messages are as the dialog showed. Then
   `git config --unset commit.gpgSign`.
 
@@ -292,7 +292,7 @@ git config rebase.rebaseMerges true
 This runs the interactive rebase and the conflict editor together. It needs FileMerge
 (Xcode's `opendiff`), as the conflict-resolution list does.
 
-- [ ] In Terminal: `git -C ~/Desktop/memegit-smoke-14/clash config merge.tool opendiff`.
+- [ ] In Terminal: `git -C ~/Desktop/perseus-smoke-14/clash config merge.tool opendiff`.
 - [ ] In `clash`, open `Rebase interactively from here…` on `Two`, drag `Three` below
   `Two`, set `Other file` to `Squash` (it joins into `Two`) and type `Two and other` in
   the joined field. Press `Rebase`. The banner reads `The rebase stopped.` and
@@ -307,12 +307,12 @@ This runs the interactive rebase and the conflict editor together. It needs File
   difference, save and quit. The editor closes and the app's notice reads
   `opendiff closed. Git marked a.txt resolved.`; the step list has `Merge tool: a.txt`.
 - [ ] Press `Continue`. The rebase finishes; no question is asked and no editor window
-  opens. `git -C ~/Desktop/memegit-smoke-14/clash log --format=%B -2` shows
+  opens. `git -C ~/Desktop/perseus-smoke-14/clash log --format=%B -2` shows
   `Two and other` as typed and `Three`; `git show --stat HEAD` lists `b.txt`.
 - [ ] The operation log holds the rebase's runs with no message text, and one
   `git mergetool` entry.
 - [ ] Cmd+Z once: the whole rebase is undone and `topic` is back on `Three` as it was
   before section 8. Then
-  `git -C ~/Desktop/memegit-smoke-14/clash config --unset merge.tool`.
+  `git -C ~/Desktop/perseus-smoke-14/clash config --unset merge.tool`.
 
-When done, delete `~/Desktop/memegit-smoke-14`.
+When done, delete `~/Desktop/perseus-smoke-14`.

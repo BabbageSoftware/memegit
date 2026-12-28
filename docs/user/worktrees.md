@@ -1,7 +1,7 @@
 # Worktrees
 
 A worktree is another folder checked out from the same repository, on its own branch.
-memegit lists a repository's worktrees, adds new ones, opens each in its own tab, and removes
+GitPerseus lists a repository's worktrees, adds new ones, opens each in its own tab, and removes
 them.
 
 ## The worktree list

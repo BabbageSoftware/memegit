@@ -91,7 +91,7 @@ const TERMINAL_TOOLS: [&str; 9] = [
 ];
 
 /// What the log records in place of the run's output.
-const NOT_LOGGED: &str = "[memegit: what the merge tool printed is not recorded]";
+const NOT_LOGGED: &str = "[GitPerseus: what the merge tool printed is not recorded]";
 
 /// Words the shell `git mergetool` runs a tool's command in knows itself (reserved words
 /// and builtins of `sh` and `bash`): a command that starts with one is not looked for on
@@ -248,7 +248,7 @@ async fn run(turn: &WriteTurn<'_>, path: &str, named: &str) -> Result<MergeToolO
     let Some(tool) = merge_tool(repo) else {
         return Err(refused(
             "No merge tool is set in your Git settings (merge.tool), or its name is not one \
-             memegit accepts.",
+             GitPerseus accepts.",
         ));
     };
     if tool != named {
@@ -259,7 +259,7 @@ async fn run(turn: &WriteTurn<'_>, path: &str, named: &str) -> Result<MergeToolO
     }
     if TERMINAL_TOOLS.contains(&tool.as_str()) {
         return Err(refused(format!(
-            "{tool} runs in a terminal, which memegit cannot give it. Run git mergetool in \
+            "{tool} runs in a terminal, which GitPerseus cannot give it. Run git mergetool in \
              the terminal panel instead."
         )));
     }
@@ -433,9 +433,9 @@ fn not_found_by_git(tool: &str) -> String {
 /// is not certain. The tool's name (in its strict shape) is an argument, never part of the
 /// script.
 async fn program_found_by_git(turn: &WriteTurn<'_>, tool: &str) -> Result<bool> {
-    const CHECK: &str = "alias.memegit-tool-check=!f() { . \"$(git --exec-path)/git-mergetool--lib\" \
+    const CHECK: &str = "alias.perseus-tool-check=!f() { . \"$(git --exec-path)/git-mergetool--lib\" \
                          && TOOL_MODE=merge && get_merge_tool_path \"$1\" >/dev/null 2>&1; }; f";
-    let mut cmd = GitCmd::new(["-c", CHECK, "memegit-tool-check", tool]);
+    let mut cmd = GitCmd::new(["-c", CHECK, "perseus-tool-check", tool]);
     cmd.ok_codes = (0..=255).collect();
     cmd.prompts = Prompts::Refuse;
     cmd.unlogged = true;

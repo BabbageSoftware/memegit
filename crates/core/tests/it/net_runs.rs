@@ -7,12 +7,12 @@
 use std::path::Path;
 
 use crate::common::TestRepo;
-use memegit_core::oplog::OpLog;
-use memegit_core::write::CancelToken;
-use memegit_core::write::background_fetch::BackgroundFetch;
-use memegit_core::write::net::{NetPlan, NetRun, NetTarget, net_plan};
-use memegit_core::write::progress::Progress;
-use memegit_core::write::remote_ops;
+use perseus_core::oplog::OpLog;
+use perseus_core::write::CancelToken;
+use perseus_core::write::background_fetch::BackgroundFetch;
+use perseus_core::write::net::{NetPlan, NetRun, NetTarget, net_plan};
+use perseus_core::write::progress::Progress;
+use perseus_core::write::remote_ops;
 
 /// What every run here places before its subcommand.
 const SAFE: &str = "git -c protocol.ext.allow=never -c protocol.fd.allow=never";
@@ -165,7 +165,7 @@ async fn delete_a_remote_branch() {
 async fn clone() {
     let remote = remote_with_commit();
     let parent = tempfile::tempdir().unwrap();
-    let dest = memegit_core::platform::canonical(parent.path())
+    let dest = perseus_core::platform::canonical(parent.path())
         .unwrap()
         .join("copy");
     let (runner, oplog) = remote.runner();
@@ -253,12 +253,12 @@ async fn the_test_environment_refuses_https_before_connecting() {
     let local = TestRepo::new();
     local.commit("base");
     let dir = tempfile::tempdir().unwrap();
-    let trace = memegit_core::platform::canonical(dir.path())
+    let trace = perseus_core::platform::canonical(dir.path())
         .unwrap()
         .join("trace.log");
     let trace_text = trace.to_string_lossy().into_owned();
     let (writer, _) = local.writer();
-    let mut fetch = memegit_core::write::GitCmd::new(["fetch", "--", "https://memegit.invalid/x"]);
+    let mut fetch = perseus_core::write::GitCmd::new(["fetch", "--", "https://perseus.invalid/x"]);
     // Set for this run, as the app sets a variable: the runner removes an inherited trace.
     fetch.extra_env = vec![("GIT_TRACE".into(), trace_text.clone())];
     let err = writer.run(fetch).await.unwrap_err();

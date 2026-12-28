@@ -29,9 +29,9 @@ const ConnectDialog = lazy(() => import("./ConnectDialog").then((m) => ({ defaul
 /** No account connected (or no token) as an HTTPS run to `github.com` starts: offered with `Connect…`. */
 export const NEEDED = "Connect to GitHub to use HTTPS without a password.";
 /** The repository's own Git settings change how it connects, so the core keeps the sign-in out of its runs. */
-export const BLOCKED = "This repository's own Git settings change how it connects. memegit will not use your GitHub sign-in here.";
+export const BLOCKED = "This repository's own Git settings change how it connects. GitPerseus will not use your GitHub sign-in here.";
 /** The repository runs its own program on push, so the core keeps the sign-in out of its pushes. */
-export const PUSH_BLOCKED = "This repository runs its own program when you push. memegit will not use your GitHub sign-in for pushes here.";
+export const PUSH_BLOCKED = "This repository runs its own program when you push. GitPerseus will not use your GitHub sign-in for pushes here.";
 
 /**
  * Raises one sign-in notice under repository `repoId` (null: the app's); with `withConnect`

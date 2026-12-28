@@ -188,10 +188,10 @@ pub enum PreviewKey {
     RemoteAdd,
     /// Undo: the remote the step added removed.
     UndoRemoteRemove,
-    /// The active remote written to `memegit.activeRemote` (also by a rename, and by an
+    /// The active remote written to `perseus.activeRemote` (also by a rename, and by an
     /// undo).
     RemoteSetActive,
-    /// `memegit.activeRemote` removed (a removal of the active remote, or an undo).
+    /// `perseus.activeRemote` removed (a removal of the active remote, or an undo).
     UndoActiveRemoteUnset,
     /// A linked worktree added for an existing branch (also an undo).
     WorktreeAdd,
@@ -488,10 +488,10 @@ impl PreviewKey {
             PreviewKey::RemoteAdd => "git remote add -- <name> <url>",
             PreviewKey::UndoRemoteRemove => "git remote remove -- <name>",
             PreviewKey::RemoteSetActive => {
-                "git config --local --replace-all -- memegit.activeRemote <name>"
+                "git config --local --replace-all -- perseus.activeRemote <name>"
             }
             PreviewKey::UndoActiveRemoteUnset => {
-                "git config --local --unset-all -- memegit.activeRemote"
+                "git config --local --unset-all -- perseus.activeRemote"
             }
             // remote_manage
             PreviewKey::RemoteRename => "git remote rename -- <old> <new>",

@@ -7,8 +7,8 @@ what you saw next to the step.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build`. Start
-  `target/release/bundle/macos/memegit.app` from Finder or the Dock, not from a terminal.
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build`. Start
+  `target/release/bundle/macos/GitPerseus.app` from Finder or the Dock, not from a terminal.
   Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
 - A bare repository to act as the remote and a clone with `main`, `develop` and a feature,
   made in a terminal:
@@ -28,7 +28,7 @@ You need:
   cd ..
   ```
 
-  `work` is opened in memegit, with `feature/login` checked out; `main` and `origin/main` are
+  `work` is opened in GitPerseus, with `feature/login` checked out; `main` and `origin/main` are
   at `main 1`. `other` is where you push from to give `main` something new; `work-develop`
   is a second worktree of the same repository, with `develop` checked out.
 
@@ -107,7 +107,7 @@ You need:
 
 ## 5. Quit, reopen, two tabs
 
-- [ ] Quit memegit and start it again: `work`'s priority branches and their order are as you
+- [ ] Quit GitPerseus and start it again: `work`'s priority branches and their order are as you
   left them, in the panel and the graph.
 - [ ] Open `~/pb-smoke/work-develop` in a second tab: its panel shows the same priority
   branches in the same order. In that tab move `develop` up; switch to the `work` tab: its
@@ -117,5 +117,5 @@ You need:
 
 ## 6. Gates
 
-- [ ] `npm run check` exits 0; `cargo bench -p memegit-core --bench graph -- --gate` reports
+- [ ] `npm run check` exits 0; `cargo bench -p perseus-core --bench graph -- --gate` reports
   every gate `PASS` or `pass`.

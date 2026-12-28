@@ -188,7 +188,7 @@ describe("pairEntries with a target", () => {
 
   test("a merge commit's two entries are disabled with today's sentence", () => {
     const today = pairEntries(bench, commitOf({ isMerge: true }), null).find((a) => a.id === "commit.cherryPick")!.disabled;
-    expect(today).toBe("memegit cannot do this with a merge commit: it needs a choice of parent");
+    expect(today).toBe("GitPerseus cannot do this with a merge commit: it needs a choice of parent");
     const entries = pairEntries(bench, commitOf({ isMerge: true }), null, { name: "release" });
     expect(entries.map((a) => a.disabled)).toEqual([today, today]);
   });

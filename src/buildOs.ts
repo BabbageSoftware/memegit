@@ -22,10 +22,10 @@ export function buildOs(env: Record<string, string | undefined>, platform: strin
   const tauri = env.TAURI_ENV_PLATFORM;
   if (tauri) {
     const os = FROM_TAURI[tauri];
-    if (!os) throw new Error(`memegit builds for macOS, Windows or Linux; TAURI_ENV_PLATFORM is "${tauri}"`);
+    if (!os) throw new Error(`GitPerseus builds for macOS, Windows or Linux; TAURI_ENV_PLATFORM is "${tauri}"`);
     return os;
   }
   const os = FROM_NODE[platform];
-  if (!os) throw new Error(`memegit builds for macOS, Windows or Linux; process.platform is "${platform}" and TAURI_ENV_PLATFORM is not set`);
+  if (!os) throw new Error(`GitPerseus builds for macOS, Windows or Linux; process.platform is "${platform}" and TAURI_ENV_PLATFORM is not set`);
   return os;
 }

@@ -45,7 +45,7 @@ pub(crate) fn page_output_limit(listed: u32) -> usize {
 }
 
 /// The words of a page refused because Git printed more than [`page_output_limit`].
-pub const HISTORY_TOO_LARGE: &str = "This file's history is larger than memegit reads: its commits' subjects or names are too long.";
+pub const HISTORY_TOO_LARGE: &str = "This file's history is larger than GitPerseus reads: its commits' subjects or names are too long.";
 /// The words of a page that needs objects a partial clone does not have.
 pub const HISTORY_NOT_HERE: &str =
     "This repository is a partial clone, and the history of this file may not be on this computer.";
@@ -264,7 +264,7 @@ pub(crate) fn parse_log(out: &[u8], path: &str) -> Result<Vec<HistoryCommit>> {
     let malformed = || {
         CoreError::new(
             ErrorKind::GitFailed,
-            "Git printed a file history memegit does not understand.",
+            "Git printed a file history GitPerseus does not understand.",
         )
     };
     let mut fields: Vec<&[u8]> = out.split(|b| *b == 0).collect();

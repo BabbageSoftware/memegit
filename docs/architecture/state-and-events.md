@@ -105,7 +105,7 @@ repository's priority branches. Every field is listed with its default in
 Reading (`settings::read`):
 
 - First, the temporary files of saves that never ended are removed: a regular file (never a link)
-  named exactly `.memegit-<12 lowercase hex digits>.tmp`, last modified more than an hour ago
+  named exactly `.perseus-<12 lowercase hex digits>.tmp`, last modified more than an hour ago
   (`remove_leftovers`). A failure to list or remove is ignored.
 - A missing file gives the defaults.
 - A file that is not JSON is kept as `settings.json.bad` and the defaults are used, so a bad file
@@ -172,7 +172,7 @@ Each lock's field comment states its place. Together:
 Readers clone what they need (an `Arc<Graph>`, a `Repo`, a terminal session) and work after the
 lock is released. The one place a repository is opened under an `AppState` lock is
 `sync_watchers`: it holds `watchers` while it starts each new watcher, and starting one opens the
-repository once (`common_dir` through `gix_for_read`) and spawns the `memegit-watch` thread. The
+repository once (`common_dir` through `gix_for_read`) and spawns the `perseus-watch` thread. The
 session lock is not held then. Outside tests, every lock recovers after a panic elsewhere (the
 `lock` helpers use `into_inner`).
 

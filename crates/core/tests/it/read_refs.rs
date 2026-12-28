@@ -3,9 +3,9 @@
 use std::time::{Duration, Instant};
 
 use crate::common::TestRepo;
-use memegit_core::read::commits::{self, ChangeKind, FileChange};
-use memegit_core::read::refs::{self, RefTarget};
-use memegit_core::{ErrorKind, HeadState};
+use perseus_core::read::commits::{self, ChangeKind, FileChange};
+use perseus_core::read::refs::{self, RefTarget};
+use perseus_core::{ErrorKind, HeadState};
 
 fn target(name: &str, oid: Option<&str>) -> RefTarget {
     RefTarget {
@@ -633,13 +633,13 @@ fn details_rejects_a_malformed_or_unknown_oid() {
 
 /// The speed check on the shared 100,000-commit fixture: `refs::list` must stay well under
 /// 200 ms. Run with
-/// `cargo test --release -p memegit-core --test it read_refs:: -- --ignored --nocapture`.
+/// `cargo test --release -p perseus-core --test it read_refs:: -- --ignored --nocapture`.
 #[test]
 #[ignore = "timing: needs target/fixtures/history and a release build"]
 fn refs_list_on_history_fixture_is_fast() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/history");
-    let repo = memegit_core::Repo::open_isolated(&path).expect("open the history fixture");
+    let repo = perseus_core::Repo::open_isolated(&path).expect("open the history fixture");
     let start = Instant::now();
     let _ = refs::list(&repo).unwrap();
     println!("first refs::list after open: {:?}", start.elapsed());
@@ -945,9 +945,9 @@ mod flow {
     use std::process::Command;
 
     use super::TestRepo;
-    use memegit_core::Repo;
-    use memegit_core::read::flow::{Flow, FlowState};
-    use memegit_core::read::refs;
+    use perseus_core::Repo;
+    use perseus_core::read::flow::{Flow, FlowState};
+    use perseus_core::read::refs;
 
     /// `main` with a commit and a `develop` branch beside it.
     fn with_branches() -> TestRepo {
@@ -1133,7 +1133,7 @@ mod flow {
     }
 
     /// Names the repository an isolated child test reads: see [`in_isolated_child`].
-    const FLOW_REPO: &str = "MEMEGIT_TEST_FLOW_REPO";
+    const FLOW_REPO: &str = "PERSEUS_TEST_FLOW_REPO";
 
     /// Runs the ignored test `child` in a child of this test binary whose environment
     /// points Git's global configuration at `t`'s file and names `t` in [`FLOW_REPO`]:

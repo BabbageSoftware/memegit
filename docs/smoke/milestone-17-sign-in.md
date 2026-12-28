@@ -1,22 +1,22 @@
 # Milestone 17 smoke check: the GitHub sign-in answers HTTPS
 
 This checks what only the real window and the real GitHub show of Part 2 of
-`docs/superpowers/specs/2026-12-24-remotes-and-github-design.md`. While memegit is
+`docs/superpowers/specs/2026-12-24-remotes-and-github-design.md`. While GitPerseus is
 connected to GitHub, a clone, fetch, pull or push to an `https://github.com/…` address
 asks you for nothing. The profile button sits at the right end of the toolbar. Four
 notices say when the sign-in is not used, or did not work. The check takes about forty
 minutes. Tick each box when you see what it describes. If something looks different, write
 down what you saw next to the step.
 
-memegit cannot sign in for you. The steps use your own GitHub account and one private
-repository of yours. Everything memegit writes on your machine goes into
+GitPerseus cannot sign in for you. The steps use your own GitHub account and one private
+repository of yours. Everything GitPerseus writes on your machine goes into
 `/tmp/mg17-signin`, which the steps make and delete. Your global Git settings,
 `~/.gitconfig` and `~/.ssh`, are not changed.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). The app is `target/release/bundle/macos/memegit.app`. Start it by
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/GitPerseus.app`. Start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
 - Git 2.46 or newer (`git --version`). With an older Git the sign-in is never used, and
@@ -38,8 +38,8 @@ You need:
 
 - [ ] Open any repository, for example one in `/tmp`. At the far right end of the
       toolbar there is a button with a person's head and shoulders. If you have not
-      opened Settings since memegit started, it reads `Sign in`. It may read `Sign in`
-      even when you are connected, until memegit has read your account.
+      opened Settings since GitPerseus started, it reads `Sign in`. It may read `Sign in`
+      even when you are connected, until GitPerseus has read your account.
 - [ ] With VoiceOver on (Cmd+F5), move to it. It is read as the `GitHub account` group,
       then the button's own words. Turn VoiceOver off.
 - [ ] If you are connected already: open Settings → GitHub → `Disconnect`, and close
@@ -55,8 +55,8 @@ You need:
 
 - [ ] Choose Clone. Address: `https://github.com/OWNER/REPO.git`. Folder:
       `/tmp/mg17-signin`. Clone it. No password or user name dialog appears, and no
-      macOS dialog asks for a GitHub password. (macOS may ask once whether memegit may
-      use its own Keychain item: that is memegit reading its own sign-in.) The clone opens
+      macOS dialog asks for a GitHub password. (macOS may ask once whether GitPerseus may
+      use its own Keychain item: that is GitPerseus reading its own sign-in.) The clone opens
       in a tab, with its files checked out.
 - [ ] Open the operation log in the bottom panel. The clone is two lines: a
       `git … clone --progress --no-checkout --no-recurse-submodules …` with
@@ -71,7 +71,7 @@ clone's folder name):
 ```sh
 cd /tmp/mg17-signin/REPO
 git config user.name "Smoke Test" && git config user.email "smoke@example.com"
-git switch -c mg17-smoke && git commit --allow-empty -qm "memegit smoke check"
+git switch -c mg17-smoke && git commit --allow-empty -qm "GitPerseus smoke check"
 ```
 
 - [ ] Click Fetch. Fetch fetches every remote, one run per remote; the clone has only
@@ -79,7 +79,7 @@ git switch -c mg17-smoke && git commit --allow-empty -qm "memegit smoke check"
       `git … fetch --prune --progress --no-recurse-submodules -- origin`.
 - [ ] Click Push. The branch has no upstream yet, so the `Push mg17-smoke` dialog opens.
       Accept `origin` and `mg17-smoke`. The push finishes with no password dialog. On
-      github.com the repository now has the branch `mg17-smoke`, and in memegit it is the
+      github.com the repository now has the branch `mg17-smoke`, and in GitPerseus it is the
       branch's upstream.
 - [ ] Click Pull. It fetches `origin`, then merges, with no dialog. (Nothing new arrives.)
 
@@ -94,11 +94,11 @@ git -C /tmp/mg17-signin/REPO config http.proxy http://127.0.0.1:9
 ```
 
 - [ ] Click Fetch. A notice says
-      `This repository's own Git settings change how it connects. memegit will not use your GitHub sign-in here.`
+      `This repository's own Git settings change how it connects. GitPerseus will not use your GitHub sign-in here.`
       It has no button. The fetch then fails with Git's connection error. It may ask you
-      for a password first: memegit is not answering for you here. Cancel any such
+      for a password first: GitPerseus is not answering for you here. Cancel any such
       dialog.
-- [ ] Click Fetch again. The notice does not come again in this run of memegit.
+- [ ] Click Fetch again. The notice does not come again in this run of GitPerseus.
 - [ ] Undo the setting, then click Fetch. It works with no dialog and no notice.
 
   ```sh
@@ -112,12 +112,12 @@ Git LFS and husky install a hook like this. Copy into Terminal:
 ```sh
 cd /tmp/mg17-signin/REPO
 printf '#!/bin/sh\nexit 0\n' > .git/hooks/pre-push && chmod +x .git/hooks/pre-push
-git commit --allow-empty -qm "memegit smoke check 2"
+git commit --allow-empty -qm "GitPerseus smoke check 2"
 ```
 
 - [ ] Click Push. A notice says
-      `This repository runs its own program when you push. memegit will not use your GitHub sign-in for pushes here.`
-      It has no button. The push then goes on the way it did before memegit had the
+      `This repository runs its own program when you push. GitPerseus will not use your GitHub sign-in for pushes here.`
+      It has no button. The push then goes on the way it did before GitPerseus had the
       sign-in. Your own credential helper may answer it, or a password dialog may ask.
       Cancel the dialog if one appears.
 - [ ] Click Fetch. It works with no dialog: only pushes are affected.
@@ -130,10 +130,10 @@ git commit --allow-empty -qm "memegit smoke check 2"
       `Sign in`.
 - [ ] Click Fetch in the clone. A notice says
       `Connect to GitHub to use HTTPS without a password.` with a `Connect…` button. The
-      fetch goes on the way it did before memegit had the sign-in. Your own credential
+      fetch goes on the way it did before GitPerseus had the sign-in. Your own credential
       helper may answer it, or a password dialog may ask. Cancel the dialog if one
       appears.
-- [ ] Click Fetch again. The notice does not come again in this run of memegit.
+- [ ] Click Fetch again. The notice does not come again in this run of GitPerseus.
 - [ ] Click `Connect…` on the notice (in the bell's list if its card has gone). The
       `Connect to GitHub` dialog opens. Connect. The dialog closes, the notice's
       `Connect…` button goes, and the profile button shows your login.
@@ -142,10 +142,10 @@ git commit --allow-empty -qm "memegit smoke check 2"
 ## 7. When the sign-in does not work
 
 - [ ] On github.com, open Settings → Applications → Authorized OAuth Apps, and revoke
-      memegit. Back in memegit, click Fetch in the clone. One failure notice says
-      `memegit could not sign in to GitHub for this run. Connect again, or ask the organisation to allow memegit.`
+      GitPerseus. Back in GitPerseus, click Fetch in the clone. One failure notice says
+      `GitPerseus could not sign in to GitHub for this run. Connect again, or ask the organisation to allow GitPerseus.`
       with a `Connect…` button. No other failure notice comes for the same fetch, and no
-      password dialog appears. (If memegit asked GitHub for pull requests in between, it
+      password dialog appears. (If GitPerseus asked GitHub for pull requests in between, it
       may have learned of the revoke there first and dropped the sign-in. Then the notice
       is section 6's `Connect to GitHub to use HTTPS without a password.` That is also
       right.)
@@ -153,7 +153,7 @@ git commit --allow-empty -qm "memegit smoke check 2"
 
 ## 8. Publish and pull requests over HTTPS
 
-memegit uses an HTTPS address for a repository it publishes only when it holds no SSH key
+GitPerseus uses an HTTPS address for a repository it publishes only when it holds no SSH key
 of its own (Settings → GitHub shows no key). If it holds one, the address is SSH and the
 sign-in is not used: skip the publish steps, or remove the key there first.
 
@@ -162,10 +162,10 @@ Make a small repository to publish. Copy into Terminal:
 ```sh
 git init -q -b main /tmp/mg17-signin/publish && cd /tmp/mg17-signin/publish
 git config user.name "Smoke Test" && git config user.email "smoke@example.com"
-git commit --allow-empty -qm "memegit smoke check: publish"
+git commit --allow-empty -qm "GitPerseus smoke check: publish"
 ```
 
-- [ ] Open `/tmp/mg17-signin/publish` in memegit. Right-click the REMOTE heading in the
+- [ ] Open `/tmp/mg17-signin/publish` in GitPerseus. Right-click the REMOTE heading in the
       sidebar and choose `Publish to GitHub…`. Name it `mg17-publish`, keep `Private`
       ticked, and click `Publish`. No password or user name dialog appears. The dialog
       closes, and on github.com your account now has the private repository
@@ -199,7 +199,7 @@ git branch -q -D mg17-smoke && git branch -q -r -d origin/mg17-smoke
 
 - [ ] On github.com, close the pull request `#N`, delete the branch `mg17-smoke` from your
       repository, and delete the repository `mg17-publish` (its Settings → Delete).
-- [ ] Close the clone's and the publish repository's tabs in memegit, then run
+- [ ] Close the clone's and the publish repository's tabs in GitPerseus, then run
       `rm -rf /tmp/mg17-signin`.
 
 ## Known limits (not faults)
@@ -217,12 +217,12 @@ These are accepted in the design. Do not report them:
 - A fetch of a public repository sends the sign-in to GitHub too. After the sign-in is
   revoked, such a fetch fails with the section 7 notice until you connect again or
   disconnect.
-- Each notice comes at most once per repository per run of memegit. All clones share one
+- Each notice comes at most once per repository per run of GitPerseus. All clones share one
   notice.
 - An address written `https://GitHub.com/…`, or with a user name or a port in it, does not
   use the sign-in.
-- An organisation that restricts apps must approve memegit before the sign-in works for
+- An organisation that restricts apps must approve GitPerseus before the sign-in works for
   its repositories.
-- The profile button reads `Sign in` after memegit starts, until something reads your
-  account: opening Settings, or pressing the button. memegit does not read the Keychain
+- The profile button reads `Sign in` after GitPerseus starts, until something reads your
+  account: opening Settings, or pressing the button. GitPerseus does not read the Keychain
   at launch.

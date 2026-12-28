@@ -8,10 +8,10 @@
 
 use std::path::{Path, PathBuf};
 
-use memegit_core::prompt::{PromptAsker, PromptContext, PromptOperation};
-use memegit_core::write::runner::Prompts;
-use memegit_core::write::{CancelToken, GitCmd};
-use memegit_core::{CoreError, ErrorKind};
+use perseus_core::prompt::{PromptAsker, PromptContext, PromptOperation};
+use perseus_core::write::runner::Prompts;
+use perseus_core::write::{CancelToken, GitCmd};
+use perseus_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -98,7 +98,7 @@ pub async fn session_restore(app: AppHandle) -> Result<SessionState, CoreError> 
     off_main(app, move |state| {
         state.restore_telling(|id| {
             if let Err(e) = tauri_specta::Event::emit(&crate::events::RepoGone { id }, &handle) {
-                eprintln!("memegit: could not send RepoGone: {e}");
+                eprintln!("perseus: could not send RepoGone: {e}");
             }
         })
     })

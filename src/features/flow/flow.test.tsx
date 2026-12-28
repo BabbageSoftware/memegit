@@ -88,7 +88,7 @@ function deferred<T>() {
 }
 
 let release = () => {};
-async function hold(label = "Pushing memegit") {
+async function hold(label = "Pushing perseus") {
   const held = new Promise<void>((r) => (release = r));
   runWrite(1, label, () => held);
   await settle();
@@ -153,7 +153,7 @@ describe("flow.ts", () => {
 describe("the Git flow menu", () => {
   function openMenu(refs: Refs_Serialize) {
     refsNow = refs;
-    render(<Toolbar bench={bench} refs={refs} name="memegit" head={refs.head} />);
+    render(<Toolbar bench={bench} refs={refs} name="perseus" head={refs.head} />);
     const button = screen.getByRole("button", { name: "Git flow" });
     expect(button.getAttribute("aria-haspopup")).toBe("menu");
     fireEvent.click(button);
@@ -226,9 +226,9 @@ describe("the Git flow menu", () => {
     const { menu, button } = openMenu(READY);
     await hold();
     expect(entries(menu).map((b) => [b.textContent, b.disabled, b.title])).toEqual(
-      ["Start a feature…", "Start a release…", "Start a hotfix…", "Git flow settings…"].map((l) => [l, true, "Wait for “Pushing memegit” to finish"]),
+      ["Start a feature…", "Start a release…", "Start a hotfix…", "Git flow settings…"].map((l) => [l, true, "Wait for “Pushing perseus” to finish"]),
     );
-    expect([button.hasAttribute("disabled"), button.title]).toEqual([true, "Wait for “Pushing memegit” to finish"]);
+    expect([button.hasAttribute("disabled"), button.title]).toEqual([true, "Wait for “Pushing perseus” to finish"]);
   });
 
   it("closes on a second press of its button, and stays closed", () => {
@@ -247,7 +247,7 @@ describe("the Git flow menu", () => {
 
   it("is a press outside for any other menu", () => {
     const onClose = vi.fn();
-    render(<Toolbar bench={bench} refs={READY} name="memegit" head={READY.head} />);
+    render(<Toolbar bench={bench} refs={READY} name="perseus" head={READY.head} />);
     render(<Menu label="Other" x={0} y={0} items={[{ label: "Something", onSelect: () => {} }]} onClose={onClose} />);
     fireEvent.pointerDown(screen.getByRole("button", { name: "Git flow" }));
     expect(onClose).toHaveBeenCalledOnce();
@@ -758,7 +758,7 @@ describe("the Git flow section of the settings", () => {
 
   it("shows the form under Branches and Prefixes, and sets up: check, Create branch, then Set up git flow", async () => {
     const repo = workbench(1, PLAIN);
-    open(workspace(repo.bench, "memegit"));
+    open(workspace(repo.bench, "perseus"));
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Git flow" }));
     expect(within(section()).getByRole("heading", { level: 2 }).textContent).toBe("Git flow");
@@ -797,7 +797,7 @@ describe("the Git flow section of the settings", () => {
   it("starts from what the repository has when shown, and follows its settings until a field is changed", async () => {
     // Opened before the repository's first references read.
     const repo = workbench(1, null as unknown as Refs_Serialize);
-    open(workspace(repo.bench, "memegit"));
+    open(workspace(repo.bench, "perseus"));
     await settle();
     await repo.read(READY);
     fireEvent.click(screen.getByRole("button", { name: "Git flow" }));
@@ -813,7 +813,7 @@ describe("the Git flow section of the settings", () => {
 
   it("saves the settings of a repository set up", async () => {
     const repo = workbench(1, READY);
-    open(workspace(repo.bench, "memegit"));
+    open(workspace(repo.bench, "perseus"));
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Git flow" }));
     fireEvent.change(text("Hotfix"), { target: { value: "fix/" } });
@@ -830,7 +830,7 @@ describe("the Git flow section of the settings", () => {
     const save = deferred<null>();
     commands.flowSetup.mockReturnValue(save.promise);
     const repo = workbench(1, READY);
-    open(workspace(repo.bench, "memegit"));
+    open(workspace(repo.bench, "perseus"));
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Git flow" }));
     fireEvent.change(text("Hotfix"), { target: { value: "fix/" } });
@@ -850,7 +850,7 @@ describe("the Git flow section of the settings", () => {
     const refusal = "“-x/” cannot be the prefix of feature branches.";
     commands.flowSetup.mockRejectedValue({ kind: "GitFailed", message: refusal, detail: null, log_entry: null });
     const repo = workbench(1, READY);
-    open(workspace(repo.bench, "memegit"));
+    open(workspace(repo.bench, "perseus"));
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Git flow" }));
     fireEvent.change(text("Feature"), { target: { value: "-x/" } });
@@ -874,7 +874,7 @@ describe("the Git flow section of the settings", () => {
     const create = deferred<null>();
     commands.branchCreate.mockReturnValue(create.promise);
     const repo = workbench(1, PLAIN);
-    const { rerender } = open(workspace(repo.bench, "memegit"));
+    const { rerender } = open(workspace(repo.bench, "perseus"));
     await settle();
     fireEvent.click(screen.getByRole("button", { name: "Git flow" }));
     fireEvent.click(within(section()).getByRole("button", { name: "Set up git flow" }));
@@ -901,7 +901,7 @@ describe("the Git flow section of the settings", () => {
     const first = workbench(1, PLAIN);
     rerender(
       <>
-        <Active ctx={workspace(first.bench, "memegit")} />
+        <Active ctx={workspace(first.bench, "perseus")} />
         <SettingsDialog onClose={onClose} />
       </>,
     );

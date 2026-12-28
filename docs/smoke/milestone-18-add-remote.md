@@ -8,17 +8,17 @@ something looks different, write down what you saw next to the step.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). Start `target/release/bundle/macos/memegit.app` from Finder or the Dock,
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). Start `target/release/bundle/macos/GitPerseus.app` from Finder or the Dock,
   not from a terminal. Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
-- A GitHub account that memegit can sign in with (Settings → GitHub → `Connect to GitHub`).
+- A GitHub account that GitPerseus can sign in with (Settings → GitHub → `Connect to GitHub`).
 - A public repository on GitHub owned by someone else, here `OTHER/REPO` (any small one).
 - A throwaway folder made for this session. Copy these lines into Terminal as they are.
   They set the repository's own `user.name` and `user.email`, so your global Git settings
-  are not used or changed. They touch nothing outside `~/Desktop/memegit-smoke-18`.
+  are not used or changed. They touch nothing outside `~/Desktop/perseus-smoke-18`.
 
   ```sh
-  mkdir -p ~/Desktop/memegit-smoke-18 && cd ~/Desktop/memegit-smoke-18
+  mkdir -p ~/Desktop/perseus-smoke-18 && cd ~/Desktop/perseus-smoke-18
   git init -q -b main work && cd work
   git config user.name "Smoke Test" && git config user.email "smoke@example.invalid"
   echo one > a.txt && git add a.txt && git commit -qm one
@@ -26,8 +26,8 @@ You need:
 
 ## 1. Not connected
 
-Start with memegit not connected to GitHub (Settings → GitHub → `Disconnect` if it is).
-Open `~/Desktop/memegit-smoke-18/work`.
+Start with GitPerseus not connected to GitHub (Settings → GitHub → `Disconnect` if it is).
+Open `~/Desktop/perseus-smoke-18/work`.
 
 - [ ] Press the plus beside `REMOTE`. `Add a remote` opens with two tabs under its title,
       `URL` (a chain-link icon) and `GitHub` (the GitHub mark), and `URL` is chosen.
@@ -55,12 +55,12 @@ Open `~/Desktop/memegit-smoke-18/work`.
 - [ ] Switch the address form below the list to `HTTPS`, press `URL`, then `GitHub`. The
       same repository is still chosen and `Name` still says `origin`.
 - [ ] Press `Add remote`. The dialog closes and `origin` appears under `REMOTE`. Hover it:
-      its address is `https://github.com/YOU/NAME.git`, built by memegit.
+      its address is `https://github.com/YOU/NAME.git`, built by GitPerseus.
 
 ## 3. The suggested name and the fork box
 
 - [ ] In Terminal, in the same folder: `git remote rename origin mine`, then
-      `git remote add origin https://github.com/OTHER/REPO.git`. Back in memegit the
+      `git remote add origin https://github.com/OTHER/REPO.git`. Back in GitPerseus the
       references read shows `mine` and `origin`.
 - [ ] Press the plus beside `REMOTE`. On `GitHub`, `Name` is empty (`origin` is taken).
       Click a repository owned by `OTHER` (it shows under `Related` if it is the fork
@@ -83,7 +83,7 @@ Open `~/Desktop/memegit-smoke-18/work`.
 ## Cleaning up
 
 ```sh
-rm -rf ~/Desktop/memegit-smoke-18
+rm -rf ~/Desktop/perseus-smoke-18
 ```
 
 If section 2 added a remote to a repository you care about, nothing was changed on

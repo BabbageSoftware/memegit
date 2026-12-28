@@ -1,7 +1,7 @@
 # Building and running
 
-memegit builds for macOS and nowhere else. `crates/core/src/platform/mod.rs` stops a build for
-any other target with `compile_error!`: "memegit builds only for macOS." The message goes on to
+GitPerseus builds for macOS and nowhere else. `crates/core/src/platform/mod.rs` stops a build for
+any other target with `compile_error!`: "GitPerseus builds only for macOS." The message goes on to
 name what another target would need in `src/platform`.
 
 ## What a build needs
@@ -29,7 +29,7 @@ The workspace (root `Cargo.toml`) uses `resolver = "3"` and `edition = "2024"`. 
 `publish = false`. The licence text is `LICENSE` at the repository root.
 
 The shared dependencies, as `[workspace.dependencies]` in the root `Cargo.toml` pins them (it also
-names `memegit-core` by path, `crates/core`, for the crates that use it):
+names `perseus-core` by path, `crates/core`, for the crates that use it):
 
 | Crate | Version | Features |
 | --- | --- | --- |
@@ -115,23 +115,23 @@ The npm scripts, as `package.json` defines them:
 | `npm run notices` | `node scripts/third-party-notices.mjs` | Writes `src-tauri/resources/THIRD-PARTY-NOTICES.txt`, the third-party packages that ship with their licence texts (see [checks.md](checks.md), "The third-party notices"). Run it, and commit the result, whenever a dependency changes. |
 
 `tauri.conf.json` sets the bundle: `targets` is `["app"]`, `minimumSystemVersion` is `13.3`,
-`externalBin` is `["binaries/memegit-askpass"]`, and `resources` maps
+`externalBin` is `["binaries/perseus-askpass"]`, and `resources` maps
 `resources/THIRD-PARTY-NOTICES.txt` and `../LICENSE` (paths from `src-tauri/`) to
 `THIRD-PARTY-NOTICES.txt` and `LICENSE`. The result lands at
-`target/release/bundle/macos/memegit.app`, with `memegit-askpass` beside the executable in
-`memegit.app/Contents/MacOS/`, and the two text files in `memegit.app/Contents/Resources/`.
+`target/release/bundle/macos/GitPerseus.app`, with `perseus-askpass` beside the executable in
+`GitPerseus.app/Contents/MacOS/`, and the two text files in `GitPerseus.app/Contents/Resources/`.
 The app's build script (`tauri_build`) also copies them next to the binary in the cargo target
 folder (`target/debug/`, for example), and a build fails when one of them is missing. It is not signed or notarised: `tauri.conf.json` names no signing
-identity. The measurement scripts run the binary at `target/release/memegit`, which they say
+identity. The measurement scripts run the binary at `target/release/perseus`, which they say
 `npm run tauri build` makes.
 
 ### The askpass helper is built first
 
-`src-tauri/build.rs` builds `memegit-askpass` before `tauri_build` runs, because
-`bundle.externalBin` needs the helper at `binaries/memegit-askpass-<target triple>`. It runs:
+`src-tauri/build.rs` builds `perseus-askpass` before `tauri_build` runs, because
+`bundle.externalBin` needs the helper at `binaries/perseus-askpass-<target triple>`. It runs:
 
 ```sh
-cargo build --release --locked -p memegit-askpass --target <target> --target-dir <OUT_DIR>/askpass
+cargo build --release --locked -p perseus-askpass --target <target> --target-dir <OUT_DIR>/askpass
 ```
 
 It builds in a target folder of its own because the outer build holds the lock on the usual one,
@@ -156,7 +156,7 @@ strip = "symbols"
 ```
 
 - `lto = "fat"` and `codegen-units = 1`: "for a smaller and faster binary". The comment gives the
-  cost: a clean build of `-p memegit` measured at 143 s against 56 s with cargo's defaults.
+  cost: a clean build of `-p perseus` measured at 143 s against 56 s with cargo's defaults.
 - `cargo bench` builds with this profile too: "the bench profile inherits it".
 - `panic = "unwind"` is cargo's default, written down "so nobody changes it". The app catches a
   library's panic on purpose with `catch_unwind` (the comment names the references read, the pull
@@ -184,7 +184,7 @@ backtrace still names file and line". Dependencies get no debug info. The commen
 ### Other build settings in the manifests
 
 - `src-tauri/Cargo.toml`: the library has `doctest = false` ("rustdoc would build and run an empty
-  harness per `cargo test`"). The binary `memegit` has `test = false`: "a test harness for it would
+  harness per `cargo test`"). The binary `perseus` has `test = false`: "a test harness for it would
   be a full link of the app".
 - `crates/core/Cargo.toml`: the library has `bench = false` (its test harness does not take
   `--gate`) and `doctest = false` ("No doc tests exist"). "A doc test added later needs this
@@ -197,7 +197,7 @@ backtrace still names file and line". Dependencies get no debug info. The commen
 Two crates are copied into `vendor/` and patched: `weave-core` 0.7.0, the syntax-aware three-way
 merge automatic conflict resolution uses, and `sem-core` 0.29.0, the parser it is built on. Both
 are the crates.io releases of those versions, with four changes, each marked in the source with a
-comment that starts `memegit:` (`grep -rn "memegit:" vendor/`). `vendor/README.md` says what each
+comment that starts `perseus:` (`grep -rn "perseus:" vendor/`). `vendor/README.md` says what each
 change is and why; [../architecture/auto-resolve.md](../architecture/auto-resolve.md#the-vendored-library)
 sums them up.
 
@@ -214,7 +214,7 @@ How they are wired in:
 - Every other package outside the workspace, the crates the two copies depend on included, is the
   crates.io release `Cargo.lock` names. A build needs no network for the two copies; it needs the
   crates.io registry for the rest.
-- The copies carry `LICENSE-MIT` and `LICENSE-APACHE`. memegit uses them under MIT. Both
+- The copies carry `LICENSE-MIT` and `LICENSE-APACHE`. GitPerseus uses them under MIT. Both
   texts of each copy, and those of the crates they bring, are in
   `src-tauri/resources/THIRD-PARTY-NOTICES.txt`, which the app bundle carries.
 
@@ -223,8 +223,8 @@ Its last step runs the resolver's tests, which are modules of the `it` program a
 of their own:
 
 ```sh
-cargo test -p memegit-core --test it auto_resolve
-cargo test -p memegit-core --test auto_resolve_cache
+cargo test -p perseus-core --test it auto_resolve
+cargo test -p perseus-core --test auto_resolve_cache
 ```
 
 To add a language, see [adding-a-language.md](adding-a-language.md).
@@ -256,8 +256,8 @@ with `platform::locate_git`:
    run, fails, or prints no version is skipped.
 4. The first one at 2.35 or newer is used.
 
-When none is found, the error is `GitMissing`: "Git was not found. memegit needs Git 2.35 or
-newer." When every one found is older, it is `GitTooOld`: "memegit needs Git 2.35 or newer; found
+When none is found, the error is `GitMissing`: "Git was not found. GitPerseus needs Git 2.35 or
+newer." When every one found is older, it is `GitTooOld`: "GitPerseus needs Git 2.35 or newer; found
 <a>.<b>.<c>." with the path of the first old one as detail. A lookup thread that panics counts as
 Git not found (`git_found` in `lib.rs`). What the person sees then is described in
 [../architecture/layers.md](../architecture/layers.md) ("How the app starts").
@@ -267,8 +267,8 @@ is in [../architecture/writes.md](../architecture/writes.md).
 
 ### The askpass helper
 
-`askpass_path` (`src-tauri/src/prompts.rs`) looks for `memegit-askpass` beside the running binary:
+`askpass_path` (`src-tauri/src/prompts.rs`) looks for `perseus-askpass` beside the running binary:
 in the app bundle, or in the cargo target folder under `tauri dev`. A build with debug assertions
 also looks up to five folders above, where cargo puts test binaries. It is "Never searched for on
-`PATH`." Without it, Git cannot ask the app for a password, and memegit says so at startup with a
+`PATH`." Without it, Git cannot ask the app for a password, and GitPerseus says so at startup with a
 warning that stays until dismissed ([../user/notifications.md](../user/notifications.md#cards)).

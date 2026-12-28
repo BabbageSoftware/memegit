@@ -5,18 +5,18 @@
 //! echoing what was sent.
 
 use crate::common::{RepoState, TestRepo, newest, undo_newest};
-use memegit_core::ErrorKind;
-use memegit_core::read::forecast::{self, ResetLook};
-use memegit_core::read::status::GitStatus;
-use memegit_core::steps::StepKind;
-use memegit_core::write::ResetMode;
-use memegit_core::write::branch_ops::NAME_PART_TOO_LONG;
-use memegit_core::write::reset_ops::{
+use perseus_core::ErrorKind;
+use perseus_core::read::forecast::{self, ResetLook};
+use perseus_core::read::status::GitStatus;
+use perseus_core::steps::StepKind;
+use perseus_core::write::ResetMode;
+use perseus_core::write::branch_ops::NAME_PART_TOO_LONG;
+use perseus_core::write::reset_ops::{
     BAD_NAME, BRANCH_FAILED, BRANCH_MOVED, IN_THE_WAY_NO_UNDO, IN_THE_WAY_TOO_LARGE, INTENT_TO_ADD,
     NAME_AMBIGUOUS, NAME_TAKEN, NOT_A_COMMIT, NOT_AN_ID, NOT_ON_BRANCH, NOT_THAT_BRANCH, ResetDone,
     ResetPlan,
 };
-use memegit_core::write::{CancelToken, EnvSource, OpOutcome, RepoWriter, cancellable};
+use perseus_core::write::{CancelToken, EnvSource, OpOutcome, RepoWriter, cancellable};
 
 /// `main` at `base` (with `staged.txt`, `edited.txt`), then three commits of its own;
 /// then uncommitted work of every kind: a staged change, an unstaged change and an
@@ -40,7 +40,7 @@ fn ahead_with_work() -> (TestRepo, String, String) {
 
 fn status_reader(t: &TestRepo) -> GitStatus {
     GitStatus {
-        git: memegit_core::platform::locate_git().expect("locate git"),
+        git: perseus_core::platform::locate_git().expect("locate git"),
         env: EnvSource::fixed(t.clean_env()),
     }
 }
@@ -56,7 +56,7 @@ async fn go(
     repo: &TestRepo,
     target: &str,
     plan: &ResetPlan,
-) -> memegit_core::Result<ResetDone> {
+) -> perseus_core::Result<ResetDone> {
     let branch = if repo.try_git(&["symbolic-ref", "-q", "HEAD"]) {
         repo.git(&["symbolic-ref", "--short", "HEAD"])
     } else {
@@ -87,12 +87,12 @@ fn stash_holds_the_work(repo: &TestRepo, short: &str) {
 }
 
 /// The kinds of the steps filed, oldest first.
-fn kinds(writer: &memegit_core::write::RepoWriter) -> Vec<StepKind> {
+fn kinds(writer: &perseus_core::write::RepoWriter) -> Vec<StepKind> {
     writer.steps().steps.iter().rev().map(|s| s.kind).collect()
 }
 
 /// Undoes the newest step `n` times.
-async fn undo_times(writer: &memegit_core::write::RepoWriter, n: usize) {
+async fn undo_times(writer: &perseus_core::write::RepoWriter, n: usize) {
     for _ in 0..n {
         undo_newest(writer).await.expect("undo");
     }
@@ -266,7 +266,7 @@ async fn an_operation_in_progress_is_refused_changing_nothing() {
     let (writer, _) = repo.writer();
     assert_eq!(
         writer
-            .merge("other", memegit_core::write::FastForward::Never)
+            .merge("other", perseus_core::write::FastForward::Never)
             .await
             .unwrap(),
         OpOutcome::Conflicts
@@ -555,7 +555,7 @@ async fn an_ignored_file_in_the_way_is_named_and_undo_brings_it_back() {
         assert!(
             matches!(
                 writer.steps().steps[0].undo,
-                memegit_core::steps::UndoState::CanBeUndone
+                perseus_core::steps::UndoState::CanBeUndone
             ),
             "{plan:?}: the reset is undoable"
         );
@@ -823,11 +823,11 @@ async fn a_name_too_long_or_another_refs_is_refused_changing_nothing() {
 /// A writer whose `git` runs `script` (a `case " $* " in` body) before the real one.
 #[cfg(unix)]
 fn writer_scripted(repo: &TestRepo, script: &str, bin: &std::path::Path) -> RepoWriter {
-    use memegit_core::oplog::OpLog;
-    use memegit_core::write::GitRunner;
+    use perseus_core::oplog::OpLog;
+    use perseus_core::write::GitRunner;
     use std::sync::Arc;
     let fake = bin.join("git");
-    let mut git = memegit_core::platform::locate_git().expect("locate git");
+    let mut git = perseus_core::platform::locate_git().expect("locate git");
     crate::common::write_executable(
         &fake,
         &format!(
@@ -868,9 +868,9 @@ async fn cancelled(
     plan: ResetPlan,
     word: &str,
     after: bool,
-) -> (TestRepo, String, memegit_core::Result<ResetDone>) {
+) -> (TestRepo, String, perseus_core::Result<ResetDone>) {
     let (repo, base, _) = ahead_with_work();
-    let real = memegit_core::platform::locate_git()
+    let real = perseus_core::platform::locate_git()
         .expect("locate git")
         .path;
     let first = if after {
@@ -893,8 +893,8 @@ async fn cancelled_with(
     word: &str,
     first: &str,
 ) -> (
-    memegit_core::write::RepoWriter,
-    memegit_core::Result<ResetDone>,
+    perseus_core::write::RepoWriter,
+    perseus_core::Result<ResetDone>,
 ) {
     let bin = tempfile::tempdir().unwrap();
     let started = bin.path().join("started");
@@ -923,7 +923,7 @@ async fn cancelled_with(
 
 /// [`cancelled`] before the part ran: its error.
 #[cfg(unix)]
-async fn cancelled_at(plan: ResetPlan, word: &str) -> memegit_core::CoreError {
+async fn cancelled_at(plan: ResetPlan, word: &str) -> perseus_core::CoreError {
     cancelled(plan, word, false).await.2.unwrap_err()
 }
 
@@ -1056,7 +1056,7 @@ async fn a_cancel_before_a_reset_to_the_tip_started_stays_silent() {
 async fn the_promise_refuses_the_reset_when_a_file_in_the_way_outgrew_the_copy() {
     let (repo, base) = ignored_in_the_way();
     let bin = tempfile::tempdir().unwrap();
-    let real = memegit_core::platform::locate_git()
+    let real = perseus_core::platform::locate_git()
         .expect("locate git")
         .path;
     let file = repo.path().join("secret.cfg");

@@ -34,13 +34,14 @@ pub const NETWORK: &str = "Could not reach GitHub. Check the connection and try 
 pub const EXPIRED: &str =
     "The code expired before it was entered on GitHub. Connect again to get a new one.";
 /// Shown for GitHub's `access_denied`: the person declined on GitHub.
-pub const DENIED: &str = "Access was not granted on GitHub, so memegit is not connected.";
+pub const DENIED: &str = "Access was not granted on GitHub, so GitPerseus is not connected.";
 /// Shown for GitHub's `device_flow_disabled`: the OAuth App does not allow the device flow.
 pub const DISABLED: &str =
-    "GitHub refused the sign-in: device flow is not enabled for memegit's GitHub app.";
-/// Shown for any answer of a shape memegit does not read: an unknown error code, a
+    "GitHub refused the sign-in: device flow is not enabled for GitPerseus's GitHub app.";
+/// Shown for any answer of a shape GitPerseus does not read: an unknown error code, a
 /// missing field, a code or token of the wrong shape, a redirect or a body too large.
-pub const UNEXPECTED: &str = "GitHub gave an answer memegit does not understand. Try again later.";
+pub const UNEXPECTED: &str =
+    "GitHub gave an answer GitPerseus does not understand. Try again later.";
 /// The ending when the person stopped the connect while it waited. The connect then reads
 /// `Idle` (`GithubAccount::connect_run`), so this sentence is not shown.
 pub const CANCELLED: &str = "Connecting to GitHub was cancelled.";
@@ -81,7 +82,7 @@ pub(crate) struct Granted {
     pub scopes: Option<Vec<String>>,
 }
 
-/// The fields of either answer memegit reads; the rest is ignored.
+/// The fields of either answer GitPerseus reads; the rest is ignored.
 #[derive(Deserialize, Default)]
 struct Reply {
     /// The code answer's device code; wrapped in a `Secret` as soon as it is taken out.

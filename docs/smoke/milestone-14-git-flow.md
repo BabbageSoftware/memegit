@@ -11,11 +11,11 @@ from where the one before it left the repository.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build`. Start
-  `target/release/bundle/macos/memegit.app` from Finder or the Dock, not from a terminal.
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build`. Start
+  `target/release/bundle/macos/GitPerseus.app` from Finder or the Dock, not from a terminal.
   Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
 - VoiceOver (Cmd+F5) for the steps that name it.
-- Your own Git identity (`user.name`, `user.email`): what memegit commits and tags in this
+- Your own Git identity (`user.name`, `user.email`): what GitPerseus commits and tags in this
   walk (the merge commits, the tags) follows your Git settings, as any commit you make in the
   app does.
 - Repositories made for this session, in a folder of their own. Copy these lines into
@@ -46,7 +46,7 @@ You need:
   branches `trunk` and `topic`, neither `main` nor `master`, and HEAD detached. `empty` has no
   commit yet.
 
-- Some steps slow memegit's branch updates down with a `reference-transaction` hook in
+- Some steps slow GitPerseus's branch updates down with a `reference-transaction` hook in
   `work`'s own `.git/hooks`, to watch something that is otherwise too quick. If your Git sets
   `core.hooksPath` globally, Git does not run that hook: skip the parts that use it.
 - When you are done: `rm -rf ~/gf-smoke`.
@@ -293,13 +293,13 @@ to merge. Then a feature with a commit of its own is finished with its merge.
 Skip this section if `command -v git-flow` prints nothing.
 
 1. [ ] In a terminal: `mkdir ~/gf-smoke/tool && cd ~/gf-smoke/tool && ../g init -q -b main &&
-   ../g commit -q --allow-empty -m one && git flow init -d`. Open `~/gf-smoke/tool` in memegit:
+   ../g commit -q --allow-empty -m one && git flow init -d`. Open `~/gf-smoke/tool` in GitPerseus:
    the `Git flow` menu shows the starts (it is set up for the app) and `Git flow settings…` shows
    the tool's branches and prefixes.
-2. [ ] Start a feature `a` in memegit, then in the terminal `git flow feature finish a`: the
-   tool finishes it, and memegit's panel shows `feature/a` gone.
+2. [ ] Start a feature `a` in GitPerseus, then in the terminal `git flow feature finish a`: the
+   tool finishes it, and GitPerseus's panel shows `feature/a` gone.
 
 ## 9. Gates
 
 - [ ] `npm run check` exits 0, with no output beyond the two known lines (`…/graph-history-3000
-  already exists, skipping` and `sh: memegit-no-such-filter-program: command not found`).
+  already exists, skipping` and `sh: perseus-no-such-filter-program: command not found`).

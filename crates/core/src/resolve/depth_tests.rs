@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use super::super::pure;
 
 /// The variable a child reads its case from: `family|levels|stack bytes|raw or guarded`.
-pub(crate) const PROBE_VAR: &str = "MEMEGIT_DEPTH_PROBE";
+pub(crate) const PROBE_VAR: &str = "PERSEUS_DEPTH_PROBE";
 
 /// One conflicted file: its path and three versions.
 pub(crate) struct Case {
@@ -544,16 +544,16 @@ fn brackets(text: &str) -> usize {
 /// which leaves out what the run uses before any nesting. A family that does not overflow
 /// 512 KiB at [`PROBE_LEVELS`] levels (or the size cap, if lower) uses less than 512 KiB
 /// over that many. Run by hand (minutes):
-/// `MEMEGIT_DEPTH_MEASURE=1 cargo test -p memegit-core --lib resolve::depth::tests::measure --
-/// --ignored --nocapture`, optionally with `MEMEGIT_DEPTH_ONLY=ts-paren,go-` to pick families.
+/// `PERSEUS_DEPTH_MEASURE=1 cargo test -p perseus-core --lib resolve::depth::tests::measure --
+/// --ignored --nocapture`, optionally with `PERSEUS_DEPTH_ONLY=ts-paren,go-` to pick families.
 #[test]
-#[ignore = "a measurement, run by hand with MEMEGIT_DEPTH_MEASURE=1"]
+#[ignore = "a measurement, run by hand with PERSEUS_DEPTH_MEASURE=1"]
 fn measure() {
     if !measuring() {
         return;
     }
     const SMALL: usize = 512 << 10;
-    let only = std::env::var("MEMEGIT_DEPTH_ONLY").unwrap_or_default();
+    let only = std::env::var("PERSEUS_DEPTH_ONLY").unwrap_or_default();
     for family in families() {
         if !only.is_empty() && !only.split(',').any(|o| family.starts_with(o)) {
             continue;
@@ -593,10 +593,10 @@ fn measure() {
     }
 }
 
-/// Whether the measurements run: only with `MEMEGIT_DEPTH_MEASURE` set, so that
+/// Whether the measurements run: only with `PERSEUS_DEPTH_MEASURE` set, so that
 /// `-- --ignored`, which runs the slow guards of the guard, skips them (minutes each).
 fn measuring() -> bool {
-    std::env::var_os("MEMEGIT_DEPTH_MEASURE").is_some()
+    std::env::var_os("PERSEUS_DEPTH_MEASURE").is_some()
 }
 
 /// The most levels [`measure`] tries.
@@ -605,7 +605,7 @@ const PROBE_LEVELS: usize = 20_000;
 /// Each family at 5 levels, in process: its verdict and measure (a sanity check of the
 /// generated versions).
 #[test]
-#[ignore = "a measurement, run by hand with MEMEGIT_DEPTH_MEASURE=1"]
+#[ignore = "a measurement, run by hand with PERSEUS_DEPTH_MEASURE=1"]
 fn show() {
     if !measuring() {
         return;
@@ -628,7 +628,7 @@ fn show() {
 }
 
 #[test]
-#[ignore = "a measurement, run by hand with MEMEGIT_DEPTH_MEASURE=1"]
+#[ignore = "a measurement, run by hand with PERSEUS_DEPTH_MEASURE=1"]
 fn measure_wide() {
     if !measuring() {
         return;
@@ -643,7 +643,7 @@ fn measure_wide() {
         "wide-json-object",
         "wide-toml-keys",
     ] {
-        let only = std::env::var("MEMEGIT_DEPTH_ONLY").unwrap_or_default();
+        let only = std::env::var("PERSEUS_DEPTH_ONLY").unwrap_or_default();
         if !only.is_empty() && !only.split(',').any(|o| family.starts_with(o)) {
             continue;
         }
@@ -788,7 +788,7 @@ fn a_slow_parse_is_stopped_by_the_budget_and_by_the_run() {
     // resolver's thread, where the guard parses.
     let start = Instant::now();
     let v = pure::resolve_within(b.as_bytes(), o.as_bytes(), t.as_bytes(), "slow.js", &|| {
-        std::thread::current().name() == Some("memegit-auto-resolve")
+        std::thread::current().name() == Some("perseus-auto-resolve")
     });
     assert_eq!(
         v,
@@ -866,10 +866,10 @@ fn the_librarys_bound_is_the_tree_cap() {
 /// levels (past the counter), the smallest stack (to 64 KiB) on which the library alone
 /// runs to its end, found by bisection in child processes, and that over the counter's
 /// 1,024 levels. Run by hand (minutes, debug or `--release`):
-/// `MEMEGIT_DEPTH_MEASURE=1 cargo test -p memegit-core --lib
+/// `PERSEUS_DEPTH_MEASURE=1 cargo test -p perseus-core --lib
 /// resolve::depth::tests::measure_counted -- --ignored --nocapture`.
 #[test]
-#[ignore = "a measurement, run by hand with MEMEGIT_DEPTH_MEASURE=1"]
+#[ignore = "a measurement, run by hand with PERSEUS_DEPTH_MEASURE=1"]
 fn measure_counted() {
     if !measuring() {
         return;
@@ -1035,11 +1035,11 @@ fn a_version_exactly_at_the_cap_resolves_on_the_resolvers_thread() {
 
 /// Every file the app's own repository holds, its vendored crates and its JavaScript
 /// dependencies: the deepest syntax trees, against [`MAX_TREE_DEPTH`]. Run by hand with
-/// `MEMEGIT_DEPTH_ROOTS` naming the folders, comma-separated.
+/// `PERSEUS_DEPTH_ROOTS` naming the folders, comma-separated.
 #[test]
 #[ignore = "a measurement, run by hand"]
 fn survey() {
-    let roots = std::env::var("MEMEGIT_DEPTH_ROOTS").unwrap_or_default();
+    let roots = std::env::var("PERSEUS_DEPTH_ROOTS").unwrap_or_default();
     let mut all: Vec<(usize, String)> = Vec::new();
     let mut dirs: Vec<std::path::PathBuf> = roots.split(',').map(Into::into).collect();
     let start = Instant::now();
@@ -1076,7 +1076,7 @@ fn survey() {
     }
 }
 
-/// What the guard costs against the whole `resolve`, on the files `MEMEGIT_DEPTH_FILES`
+/// What the guard costs against the whole `resolve`, on the files `PERSEUS_DEPTH_FILES`
 /// names (comma-separated paths): each file is the base, ours inserts a comment line a
 /// third of the way down and theirs one two thirds down; best of 3 each. Prints each
 /// file's times, then the medians and the slowest guard. Run by hand, debug or
@@ -1084,7 +1084,7 @@ fn survey() {
 #[test]
 #[ignore = "a measurement, run by hand"]
 fn guard_cost() {
-    let files = std::env::var("MEMEGIT_DEPTH_FILES").unwrap_or_default();
+    let files = std::env::var("PERSEUS_DEPTH_FILES").unwrap_or_default();
     let (mut guards, mut wholes) = (Vec::new(), Vec::new());
     for file in files.split(',').filter(|f| !f.is_empty()) {
         let Ok(base) = std::fs::read_to_string(file) else {

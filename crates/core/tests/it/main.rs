@@ -1,6 +1,6 @@
 //! The core's integration tests, one test program: one build and one link for all of
 //! them, in place of one program per file. Run one file's tests with
-//! `cargo test -p memegit-core --test it <module>::`.
+//! `cargo test -p perseus-core --test it <module>::`.
 //!
 //! A file whose tests need a process of their own (they set this process's environment,
 //! end every child of the process, count its open descriptors, or need the automatic

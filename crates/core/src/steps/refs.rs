@@ -55,7 +55,7 @@ pub(crate) struct RefsRecord {
     /// `RemoteAdd`: the `remote.<name>.<var>` entries of the repository's config file, in
     /// file order; `None` for a setting written without a value.
     pub remote_config: Vec<(String, Option<String>)>,
-    /// `RemoteSetActive` and `RemoteAdd`: the values of `memegit.activeRemote` in the
+    /// `RemoteSetActive` and `RemoteAdd`: the values of `perseus.activeRemote` in the
     /// repository's config file, in file order. A value is kept only when it is inside the remote-name rule and
     /// names a configured remote; any other (which could be a password or a token, even one
     /// shaped like a name) is kept as `None`, as is a setting written without a value.
@@ -476,7 +476,7 @@ pub(super) fn upstream_config(
     Ok(Ok(kept))
 }
 
-/// The values of `memegit.activeRemote` in the repository's own config file, in file
+/// The values of `perseus.activeRemote` in the repository's own config file, in file
 /// order: see [`RefsRecord::active_remote`].
 pub(super) fn active_remote_values(gix: &gix::Repository) -> Result<Vec<Option<String>>> {
     let remotes = gix.remote_names();
@@ -669,7 +669,7 @@ pub(super) fn no_branch_settings(name: String) -> Shared {
         }
         Err(Refusal::Moved(format!(
             "Settings for the branch {name} exist again in this repository's configuration; \
-             memegit does not add the saved ones a second time. Remove the section \
+             GitPerseus does not add the saved ones a second time. Remove the section \
              branch.{name} first."
         )))
     })
@@ -780,7 +780,7 @@ fn not_an_upstream(name: String) -> Shared {
     })
 }
 
-/// `memegit.activeRemote` in the repository's own config file still holds `expected`, what
+/// `perseus.activeRemote` in the repository's own config file still holds `expected`, what
 /// the step wrote: the undo replaces it, so a change made since would be lost.
 pub(super) fn active_remote_at(expected: Vec<Option<String>>) -> Shared {
     Arc::new(move |repo: &Repo| {
@@ -789,7 +789,7 @@ pub(super) fn active_remote_at(expected: Vec<Option<String>>) -> Shared {
             return Ok(());
         }
         Err(Refusal::Moved(
-            "The active remote was changed since this step (memegit.activeRemote in this \
+            "The active remote was changed since this step (perseus.activeRemote in this \
              repository's settings); undoing it would lose that change."
                 .into(),
         ))
@@ -1273,7 +1273,7 @@ fn changed_paths(
         .collect())
 }
 
-/// The status as memegit reads it, by the status panel's own read: in-process, or
+/// The status as GitPerseus reads it, by the status panel's own read: in-process, or
 /// through `git status` when the repository configures a filter driver, run with `git`:
 /// the writer's Git and environment.
 pub(super) fn current_status(
@@ -1285,9 +1285,9 @@ pub(super) fn current_status(
 
 // ----- actions the planners share -----
 
-/// `memegit: undo <title>`, on one line.
+/// `GitPerseus: undo <title>`, on one line.
 pub(super) fn reason(ctx: &PlanCtx<'_>) -> String {
-    format!("memegit: undo {}", ctx.title.replace(['\r', '\n'], " "))
+    format!("GitPerseus: undo {}", ctx.title.replace(['\r', '\n'], " "))
 }
 
 /// [`move_head_back`]'s command and check.
@@ -1331,7 +1331,7 @@ fn move_head(ctx: &PlanCtx<'_>) -> std::result::Result<(ActionRun, Shared), Refu
 
 /// HEAD's branch (or detached HEAD) back from `after` to `before` with `update-ref` (`-d`
 /// when `before` is unborn); its check: the reference is at after, and the commit it goes
-/// back to exists. Reason `memegit: undo <title>`.
+/// back to exists. Reason `GitPerseus: undo <title>`.
 pub(crate) fn move_head_back(ctx: &PlanCtx<'_>) -> std::result::Result<Action, Refusal> {
     move_head(ctx).map(|(run, check)| action(run, check))
 }
@@ -1801,7 +1801,7 @@ pub(super) fn brings_back(name: &str, id: &ObjectId, record: &RefsRecord) -> Str
 /// Add remote: `git remote remove -- <name>`, which also deletes the remote's branches and
 /// every setting that names it; refused when any of those exist now, or when the remote's
 /// own settings are no longer the ones the add wrote. When the add also kept the active
-/// remote where it was (it wrote `memegit.activeRemote`), that key is removed first, once
+/// remote where it was (it wrote `perseus.activeRemote`), that key is removed first, once
 /// it still holds what the add wrote; the remote active before the add is active again.
 /// When the add made the first remote the active one (the key was unset before and names
 /// it after), that key is removed first the same way, so no key is left behind.
@@ -1865,7 +1865,7 @@ fn undo_remote_add(ctx: &PlanCtx<'_>) -> std::result::Result<Planned, Refusal> {
 }
 
 /// The undo of an add's line when the remote it removes, `name`, is the one
-/// `memegit.activeRemote` names now: the remote that is active once it is removed, from the
+/// `perseus.activeRemote` names now: the remote that is active once it is removed, from the
 /// resolver over the other configured remotes. `None` otherwise.
 fn removes_the_chosen_remote(repo: &Repo, name: &str) -> Option<String> {
     let gix = repo.gix_for_read().ok()?;
@@ -1887,7 +1887,7 @@ fn removes_the_chosen_remote(repo: &Repo, name: &str) -> Option<String> {
     })
 }
 
-/// Make a remote active: `memegit.activeRemote` back to what it was before (unset, or its
+/// Make a remote active: `perseus.activeRemote` back to what it was before (unset, or its
 /// one earlier value), once it still holds what the step wrote and that remote is still
 /// configured. Not supported when the earlier value was outside the remote-name rule (not
 /// recorded) or there were several.
@@ -2180,7 +2180,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&bin).unwrap();
         // A clean filter only the runner's PATH holds: it stores text upper-cased.
-        let filter = bin.join("memegit-test-upper");
+        let filter = bin.join("perseus-test-upper");
         std::fs::write(&filter, "#!/bin/sh\nexec tr a-z A-Z\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&filter, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2214,7 +2214,7 @@ mod tests {
             assert!(ok, "git {args:?}");
         };
         with_filter(&["init", "-q", "-b", "main"]);
-        with_filter(&["config", "filter.upper.clean", "memegit-test-upper"]);
+        with_filter(&["config", "filter.upper.clean", "perseus-test-upper"]);
         std::fs::write(dir.join(".gitattributes"), "*.txt filter=upper\n").unwrap();
         std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
         with_filter(&["add", "."]);

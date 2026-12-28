@@ -1,9 +1,9 @@
 /**
- * Tests for `install.sh`, the Mac install command. Each test builds a tiny fake memegit.app
+ * Tests for `install.sh`, the Mac install command. Each test builds a tiny fake GitPerseus.app
  * (an Info.plist and a shell-script executable, signed ad hoc with `codesign -s -`), packs
- * it as the release's `memegit_aarch64.app.tar.gz` with a matching `SHA256SUMS`, and runs
- * the script over that folder (`MEMEGIT_INSTALL_FROM=file://…`) into a temporary target
- * (`MEMEGIT_INSTALL_DIR`). `uname`, `sw_vers` and `pgrep` are small stubs first on `PATH`,
+ * it as the release's `GitPerseus_aarch64.app.tar.gz` with a matching `SHA256SUMS`, and runs
+ * the script over that folder (`PERSEUS_INSTALL_FROM=file://…`) into a temporary target
+ * (`PERSEUS_INSTALL_DIR`). `uname`, `sw_vers` and `pgrep` are small stubs first on `PATH`,
  * so the system checks and the running-copy check answer as each test needs, whatever this
  * Mac is running; a stub `mv` can fail or interrupt the swap. A copy of the script cut short
  * is piped to sh, as `curl … | sh` would after a broken download. HOME is a temporary folder too. Nothing touches /Applications,
@@ -17,7 +17,7 @@ import { afterAll, expect, test } from "vitest";
 
 const repo = join(import.meta.dirname, "..");
 const script = join(repo, "install.sh");
-const PACKAGE = "memegit_aarch64.app.tar.gz";
+const PACKAGE = "GitPerseus_aarch64.app.tar.gz";
 const scratch: string[] = [];
 const onMac = process.platform === "darwin";
 if (!onMac) console.log("install.sh tests skipped: they need macOS (codesign, plutil).");
@@ -40,9 +40,9 @@ function sh(cmd: string, args: string[], cwd?: string) {
   if (result.status !== 0) throw new Error(`${cmd} ${args.join(" ")}: ${result.stderr}`);
 }
 
-/** Builds and signs a fake memegit.app under `parent`, whose executable prints `marker`. */
-function makeApp(parent: string, marker: string, identifier = "com.memegit.app"): string {
-  const app = join(parent, "memegit.app");
+/** Builds and signs a fake GitPerseus.app under `parent`, whose executable prints `marker`. */
+function makeApp(parent: string, marker: string, identifier = "com.gitperseus.app"): string {
+  const app = join(parent, "GitPerseus.app");
   mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
   mkdirSync(join(app, "Contents", "Resources"), { recursive: true });
   writeFileSync(
@@ -51,13 +51,13 @@ function makeApp(parent: string, marker: string, identifier = "com.memegit.app")
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>${identifier}</string>
-<key>CFBundleExecutable</key><string>memegit</string>
+<key>CFBundleExecutable</key><string>perseus</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 `,
   );
-  writeFileSync(join(app, "Contents", "MacOS", "memegit"), `#!/bin/sh\necho ${marker}\n`);
-  chmodSync(join(app, "Contents", "MacOS", "memegit"), 0o755);
+  writeFileSync(join(app, "Contents", "MacOS", "perseus"), `#!/bin/sh\necho ${marker}\n`);
+  chmodSync(join(app, "Contents", "MacOS", "perseus"), 0o755);
   writeFileSync(join(app, "Contents", "Resources", "data.txt"), `${marker}\n`);
   sh("codesign", ["-s", "-", "--force", app]);
   return app;
@@ -69,21 +69,21 @@ function sha(path: string): string {
 }
 
 /**
- * A release folder: the package packed from `build`'s memegit.app, and a SHA256SUMS whose
+ * A release folder: the package packed from `build`'s GitPerseus.app, and a SHA256SUMS whose
  * line for it is `sumsLine` (default: the right one), beside a line for another file.
  */
 function makeRelease(build: string, sumsLine?: (sum: string) => string): string {
   const release = tempDir();
-  sh("tar", ["-czf", join(release, PACKAGE), "memegit.app"], build);
+  sh("tar", ["-czf", join(release, PACKAGE), "GitPerseus.app"], build);
   const sum = sha(join(release, PACKAGE));
   const line = sumsLine ? sumsLine(sum) : `${sum}  ${PACKAGE}\n`;
-  writeFileSync(join(release, "SHA256SUMS"), `${"0".repeat(64)}  memegit_0.2.1_aarch64.dmg\n${line}`);
+  writeFileSync(join(release, "SHA256SUMS"), `${"0".repeat(64)}  GitPerseus_0.2.1_aarch64.dmg\n${line}`);
   return release;
 }
 
 /**
  * A folder of stubs: `uname -s` / `-m` and `sw_vers -productVersion` answer as given;
- * `pgrep` finds memegit only when `running`. With `moveIn`, `mv` misbehaves on the one move
+ * `pgrep` finds GitPerseus only when `running`. With `moveIn`, `mv` misbehaves on the one move
  * of the staged app into place: `fail` fails it, `signal` sends TERM to the installer (as
  * Ctrl-C would) and does not move. Every other `mv` is the real one.
  */
@@ -100,7 +100,7 @@ function stubs(
   put("pgrep", opts.running ? "exit 0" : "exit 1");
   if (opts.moveIn) {
     const act = opts.moveIn === "fail" ? "exit 1" : 'kill -TERM "$PPID"; exit 1';
-    put("mv", `case "$1:$2" in *.memegit-new.*/memegit.app:*/memegit.app) ${act} ;; esac\nexec /bin/mv "$@"`);
+    put("mv", `case "$1:$2" in *.perseus-new.*/GitPerseus.app:*/GitPerseus.app) ${act} ;; esac\nexec /bin/mv "$@"`);
   }
   return bin;
 }
@@ -114,15 +114,15 @@ function install(release: string, target: string, bin = stubs(), source?: string
       PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
       HOME: tempDir(),
       TMPDIR: tempDir(),
-      MEMEGIT_INSTALL_FROM: `file://${release}`,
-      MEMEGIT_INSTALL_DIR: target,
+      PERSEUS_INSTALL_FROM: `file://${release}`,
+      PERSEUS_INSTALL_DIR: target,
     },
   });
 }
 
 /** What the installed app's executable says, or null when there is none. */
 function installedMarker(target: string): string | null {
-  const exe = join(target, "memegit.app", "Contents", "MacOS", "memegit");
+  const exe = join(target, "GitPerseus.app", "Contents", "MacOS", "perseus");
   return existsSync(exe) ? readFileSync(exe, "utf8") : null;
 }
 
@@ -134,10 +134,10 @@ test.skipIf(!onMac)("it installs a verified app into the target folder and says 
   expect(result.stderr).toBe("");
   expect(result.status).toBe(0);
   expect(installedMarker(target)).toContain("new-version");
-  expect(result.stdout).toContain(`memegit is installed in ${target}/memegit.app.`);
-  expect(spawnSync("codesign", ["--verify", "--deep", "--strict", join(target, "memegit.app")]).status).toBe(0);
+  expect(result.stdout).toContain(`GitPerseus is installed in ${target}/GitPerseus.app.`);
+  expect(spawnSync("codesign", ["--verify", "--deep", "--strict", join(target, "GitPerseus.app")]).status).toBe(0);
   // Nothing left beside it: no staged or old copy.
-  expect(readdirSync(target)).toEqual(["memegit.app"]);
+  expect(readdirSync(target)).toEqual(["GitPerseus.app"]);
 });
 
 test.skipIf(!onMac)("it replaces an older copy", () => {
@@ -148,7 +148,7 @@ test.skipIf(!onMac)("it replaces an older copy", () => {
   const result = install(makeRelease(build), target);
   expect(result.status).toBe(0);
   expect(installedMarker(target)).toContain("new-version");
-  expect(readdirSync(target)).toEqual(["memegit.app"]);
+  expect(readdirSync(target)).toEqual(["GitPerseus.app"]);
 });
 
 test.skipIf(!onMac)("a wrong checksum is refused and the older copy is kept", () => {
@@ -197,19 +197,19 @@ test.skipIf(!onMac)("an app with another bundle identifier is refused", () => {
   makeApp(build, "new-version", "com.example.other");
   const result = install(makeRelease(build), tempDir());
   expect(result.status).toBe(1);
-  expect(result.stderr).toContain("bundle identifier is not com.memegit.app");
+  expect(result.stderr).toContain("bundle identifier is not com.gitperseus.app");
 });
 
-test.skipIf(!onMac)("a running memegit is refused with a request to quit it, and the older copy is kept", () => {
+test.skipIf(!onMac)("a running GitPerseus is refused with a request to quit it, and the older copy is kept", () => {
   const target = tempDir();
   makeApp(target, "old-version");
   const build = tempDir();
   makeApp(build, "new-version");
   const result = install(makeRelease(build), target, stubs({ running: true }));
   expect(result.status).toBe(1);
-  expect(result.stderr).toContain("memegit is running (perhaps for another user of this Mac). Quit it");
+  expect(result.stderr).toContain("GitPerseus is running (perhaps for another user of this Mac). Quit it");
   expect(installedMarker(target)).toContain("old-version");
-  expect(readdirSync(target)).toEqual(["memegit.app"]);
+  expect(readdirSync(target)).toEqual(["GitPerseus.app"]);
 });
 
 test.skipIf(!onMac)("an Intel Mac, another system and a macOS older than 13.3 are refused before any download", () => {
@@ -244,10 +244,10 @@ test.skipIf(!onMac)("a failed move into place puts the older copy back and fails
   makeApp(build, "new-version");
   const result = install(makeRelease(build), target, stubs({ moveIn: "fail" }));
   expect(result.status).toBe(1);
-  expect(result.stderr).toContain("cannot move the new memegit.app");
+  expect(result.stderr).toContain("cannot move the new GitPerseus.app");
   expect(result.stderr).toContain("the installed copy was put back");
   expect(installedMarker(target)).toContain("old-version");
-  expect(readdirSync(target)).toEqual(["memegit.app"]);
+  expect(readdirSync(target)).toEqual(["GitPerseus.app"]);
 });
 
 test.skipIf(!onMac)("an interrupt during the swap puts the older copy back and fails", () => {
@@ -257,10 +257,10 @@ test.skipIf(!onMac)("an interrupt during the swap puts the older copy back and f
   makeApp(build, "new-version");
   const result = install(makeRelease(build), target, stubs({ moveIn: "signal" }));
   expect(result.status).not.toBe(0);
-  expect(result.stdout).not.toContain("memegit is installed");
+  expect(result.stdout).not.toContain("GitPerseus is installed");
   expect(result.stderr).toContain("the installed copy was put back");
   expect(installedMarker(target)).toContain("old-version");
-  expect(readdirSync(target)).toEqual(["memegit.app"]);
+  expect(readdirSync(target)).toEqual(["GitPerseus.app"]);
 });
 
 test.skipIf(!onMac)("a script cut short anywhere before its last line runs nothing", () => {
@@ -287,7 +287,7 @@ test.skipIf(!onMac)("a script cut short anywhere before its last line runs nothi
     expect(result.stdout, `cut at ${cut}`).not.toContain("Downloading");
     expect(installedMarker(target), `cut at ${cut}`).toContain("old-version");
   }
-  expect(readdirSync(target)).toEqual(["memegit.app"]);
+  expect(readdirSync(target)).toEqual(["GitPerseus.app"]);
 });
 
 test.skipIf(!onMac)("a plain http:// address is refused", () => {
@@ -298,25 +298,25 @@ test.skipIf(!onMac)("a plain http:// address is refused", () => {
       HOME: tempDir(),
       TMPDIR: tempDir(),
       // Port 9 on this machine: curl refuses the scheme before it connects.
-      MEMEGIT_INSTALL_FROM: "http://127.0.0.1:9",
-      MEMEGIT_INSTALL_DIR: tempDir(),
+      PERSEUS_INSTALL_FROM: "http://127.0.0.1:9",
+      PERSEUS_INSTALL_DIR: tempDir(),
     },
   });
   expect(http.status).toBe(1);
-  expect(http.stderr).toContain("cannot download memegit_aarch64.app.tar.gz from http://127.0.0.1:9");
+  expect(http.stderr).toContain("cannot download GitPerseus_aarch64.app.tar.gz from http://127.0.0.1:9");
   expect(http.stderr).toMatch(/[Pp]rotocol "?http"? (not supported|disabled)/);
 });
 
-test.skipIf(!onMac)("a package whose memegit.app is a link, not a folder, is refused", () => {
+test.skipIf(!onMac)("a package whose GitPerseus.app is a link, not a folder, is refused", () => {
   const build = tempDir();
   const real = join(tempDir(), "elsewhere");
   mkdirSync(real);
   makeApp(real, "linked");
-  symlinkSync(join(real, "memegit.app"), join(build, "memegit.app"));
+  symlinkSync(join(real, "GitPerseus.app"), join(build, "GitPerseus.app"));
   const target = tempDir();
   const result = install(makeRelease(build), target);
   expect(result.status).toBe(1);
-  expect(result.stderr).toContain("holds no memegit.app folder");
+  expect(result.stderr).toContain("holds no GitPerseus.app folder");
   expect(installedMarker(target)).toBeNull();
 });
 
@@ -334,5 +334,5 @@ test.skipIf(!onMac)("a trailing slash in the target folder does not show as a do
   const target = tempDir();
   const result = install(makeRelease(build), `${target}/`);
   expect(result.status).toBe(0);
-  expect(result.stdout).toContain(`memegit is installed in ${target}/memegit.app.`);
+  expect(result.stdout).toContain(`GitPerseus is installed in ${target}/GitPerseus.app.`);
 });

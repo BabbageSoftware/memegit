@@ -309,7 +309,7 @@ markup. The reasons are in [security.md](security.md).
 `styles/theme.css` is the one stylesheet.
 
 - Tailwind's colour palette is cleared (`--color-*: initial`). Every colour utility reads a
-  `--mg-*` variable set per theme: "Only memegit's own colours exist".
+  `--mg-*` variable set per theme: "Only GitPerseus's own colours exist".
 - The two themes are `:root[data-theme="light"]` and `:root[data-theme="dark"]`. `data-theme` on
   `<html>` is the one switch; the stylesheet, the graph, the diff editor and the terminal read it.
 - The graph's lane colours are `--mg-lane-0` to `--mg-lane-7`.
@@ -343,7 +343,7 @@ The shared stand-ins are in `src/test/`:
   answer, without calling it, so the two reads never disagree in a test. An answer set with a
   `…Once` variant is not seen.
 
-Performance tests measure only when asked: `MEMEGIT_PERF=1` turns on the timing of
+Performance tests measure only when asked: `PERSEUS_PERF=1` turns on the timing of
 `graph/draw.perf.test.ts` and `graph/remoteMarks.perf.test.ts`. Their other checks always run. A
 frame drawn again over the same rows draws the same texts. With remote marks, a frame makes no
 `Path2D` after the first and works out no marks; with 1,000 rows of labels in view, a frame, the

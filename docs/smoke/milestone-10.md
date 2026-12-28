@@ -14,8 +14,8 @@ not ask about it.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/GitPerseus.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
 - The large fixture for sections 6 and 10: in the project folder, `npm run fixtures` (it
@@ -30,7 +30,7 @@ You need:
   your global Git settings are not used or changed.
 
   ```sh
-  mkdir -p ~/Desktop/memegit-smoke-10 && cd ~/Desktop/memegit-smoke-10
+  mkdir -p ~/Desktop/perseus-smoke-10 && cd ~/Desktop/perseus-smoke-10
 
   git init -q --bare -b main origin.git
   git init -q -b main ghost && cd ghost
@@ -66,7 +66,7 @@ You need:
   In `ghost`, `main` is checked out at Main 3. `ahead` is main plus two commits. `side`
   (and the tag `v-side` on its last commit) split from main at Base. `old` is at Base,
   which main contains. `clash` changes `a.txt` as Main 1 does, so merging it stops on a
-  conflict. Keep a Terminal open in `~/Desktop/memegit-smoke-10/ghost` for the `git`
+  conflict. Keep a Terminal open in `~/Desktop/perseus-smoke-10/ghost` for the `git`
   commands below.
 
 Words used below: the **working row** is the row just above the graph's first commit,
@@ -76,7 +76,7 @@ the graph before a commit's summary (`HEAD`, `main`, `origin/main`, `v-side`, â€
 
 ## 1. The working row's words
 
-Open `ghost` in memegit. Leave the graph at **All**.
+Open `ghost` in GitPerseus. Leave the graph at **All**.
 
 1. [ ] Look at the working row: it reads `Working changes` and, in a muted colour,
    `No changes`. Its ring stands right above the dots of the graph's first column.
@@ -231,10 +231,10 @@ held until the step says to let go.
     The chip goes, the outline and the sentence go. Then let go on the row: no menu opens.
 14. [ ] **Another app during a drag.** Drag `ahead` onto the working row and, still
     holding, press **Cmd+Tab** to another app. Let go of the button there, then come back to
-    memegit with **Cmd+Tab**. There is no chip, no outline, no sentence and no menu. Click
+    GitPerseus with **Cmd+Tab**. There is no chip, no outline, no sentence and no menu. Click
     the commit row Main 2: it is selected, as a click always does.
 15. [ ] **Letting go outside the window.** Drag `ahead` onto the working row, then move the
-    pointer out of memegit's window, still holding, and let go there. Come back into the
+    pointer out of GitPerseus's window, still holding, and let go there. Come back into the
     window: no chip, no outline, no sentence, no menu. Click the commit row Main 2: it is
     selected.
 16. [ ] **No click after a drag.** Drag `ahead` down the branch list itself and let go on
@@ -298,16 +298,16 @@ held until the step says to let go.
 
 ## 7. A drag while a fetch replaces the graph
 
-1. [ ] In Terminal (in `ghost`) run `sleep 8 && git fetch -q`. At once click memegit's
+1. [ ] In Terminal (in `ghost`) run `sleep 8 && git fetch -q`. At once click GitPerseus's
    window, press on `ahead` in the branch list and drag over the graph, holding the button
    for ten seconds while moving a little. While you hold it, the graph gains the branch
    `origin/fresh` with Ann elsewhere (the graph was replaced). The chip still reads
    `ahead`.
 2. [ ] Still holding, move onto the working row and let go. The menu is named
    `ahead and main` and its first item is **Merge ahead into main**. Press **Esc**.
-3. [ ] **A drop while memegit fetches.** In Terminal run
+3. [ ] **A drop while GitPerseus fetches.** In Terminal run
    `git config remote.origin.uploadpack "sleep 10; git-upload-pack"` (each fetch from
-   `origin` now takes ten seconds). Click **Fetch** in memegit's toolbar, then at once drag
+   `origin` now takes ten seconds). Click **Fetch** in GitPerseus's toolbar, then at once drag
    `ahead` onto the working row and let go. The menu opens with every item disabled, and
    the row shows no sentence. Press **Esc**: the menu closes.
 4. [ ] When the fetch has ended, in Terminal run
@@ -336,7 +336,7 @@ held until the step says to let go.
 
 ## 10. The launch gates
 
-Quit memegit (Cmd+Q) and close every other app you can, so the machine is quiet. In
+Quit GitPerseus (Cmd+Q) and close every other app you can, so the machine is quiet. In
 Terminal, in the project folder, run each script below once and write its last lines next
 to its box. Each prints every run and says whether it passed.
 
@@ -347,4 +347,4 @@ to its box. Each prints every run and says whether it passed.
 4. [ ] `scripts/measure-stage.sh`: it passes (stage visible under 100 ms).
 
 When done: put **Show scroll bars** back as it was in **System Settings â†’ Appearance**,
-quit memegit and delete `~/Desktop/memegit-smoke-10`.
+quit GitPerseus and delete `~/Desktop/perseus-smoke-10`.

@@ -143,9 +143,9 @@ yours. Continue to go on, or Abort to end the rebase.`
 - `The branch changed since you opened this. Open it again.`
   The branch moved after the dialog read it.
   Open the dialog again.
-- `That is more than 200 commits. memegit rebases up to 200 interactively.`
+- `That is more than 200 commits. GitPerseus rebases up to 200 interactively.`
   Start from a later commit.
-- `These commits include a merge. memegit does not rebase merges interactively.`
+- `These commits include a merge. GitPerseus does not rebase merges interactively.`
   Start after the merge, or use the [terminal panel](terminal.md).
 - `That commit is not on the current branch.`
   Choose a commit of the current branch.

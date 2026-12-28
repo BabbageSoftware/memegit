@@ -2,11 +2,11 @@
 //! conflicts made by real Git.
 
 use crate::common::{TestRepo, is_executable, symlink, write_executable};
-use memegit_core::read;
-use memegit_core::read::diff::MAX_DIFF_BYTES;
-use memegit_core::read::status::{OpKind, Status};
-use memegit_core::write::{ConflictSide, FastForward, OpOutcome};
-use memegit_core::{ErrorKind, HeadState};
+use perseus_core::read;
+use perseus_core::read::diff::MAX_DIFF_BYTES;
+use perseus_core::read::status::{OpKind, Status};
+use perseus_core::write::{ConflictSide, FastForward, OpOutcome};
+use perseus_core::{ErrorKind, HeadState};
 
 fn status_of(repo: &TestRepo) -> Status {
     crate::common::status(&repo.repo()).expect("status")
@@ -939,7 +939,7 @@ async fn b16_file_write_keeps_the_extended_attributes() {
     };
     let set = xattr(&[
         "-w".as_ref(),
-        "com.memegit.test".as_ref(),
+        "com.gitperseus.test".as_ref(),
         "kept".as_ref(),
         path.as_os_str(),
     ]);
@@ -950,7 +950,11 @@ async fn b16_file_write_keeps_the_extended_attributes() {
         .await
         .unwrap();
     assert_eq!(read_file(&repo, "tagged.txt"), b"new\n");
-    let read = xattr(&["-p".as_ref(), "com.memegit.test".as_ref(), path.as_os_str()]);
+    let read = xattr(&[
+        "-p".as_ref(),
+        "com.gitperseus.test".as_ref(),
+        path.as_os_str(),
+    ]);
     assert_eq!(
         String::from_utf8_lossy(&read.stdout).trim(),
         "kept",

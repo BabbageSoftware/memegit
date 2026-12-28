@@ -4,9 +4,9 @@
 //! `file://`.
 
 use crate::common::{TestRepo, newest, undo_newest};
-use memegit_core::ErrorKind;
-use memegit_core::steps::{StepKind, UndoState};
-use memegit_core::write::RepoWriter;
+use perseus_core::ErrorKind;
+use perseus_core::steps::{StepKind, UndoState};
+use perseus_core::write::RepoWriter;
 
 /// A bare remote with branches `main`, `feat`, `-x` and `elsewhere`, and a clone of it
 /// whose `origin` is removed and added again by hand (as an add would leave it: no
@@ -203,7 +203,7 @@ async fn a_remote_name_that_may_not_reach_git_is_refused() {
 /// real Git runs.
 fn writer_with_git(repo: &TestRepo, script: &str) -> (RepoWriter, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let real = memegit_core::platform::locate_git().unwrap();
+    let real = perseus_core::platform::locate_git().unwrap();
     let wrapper = dir.path().join("git");
     crate::common::write_executable(
         &wrapper,
@@ -214,14 +214,14 @@ fn writer_with_git(repo: &TestRepo, script: &str) -> (RepoWriter, tempfile::Temp
         ),
     );
     let env = repo.clean_env();
-    let git = memegit_core::platform::GitLocation {
+    let git = perseus_core::platform::GitLocation {
         path: wrapper,
         version: real.version,
     };
-    let runner = memegit_core::write::GitRunner::new(
+    let runner = perseus_core::write::GitRunner::new(
         git,
-        memegit_core::write::EnvSource::fixed(env),
-        std::sync::Arc::new(memegit_core::oplog::OpLog::new(|_| {})),
+        perseus_core::write::EnvSource::fixed(env),
+        std::sync::Arc::new(perseus_core::oplog::OpLog::new(|_| {})),
         None,
         None,
     );

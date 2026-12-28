@@ -181,7 +181,7 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
 ### No prompt or editor opens, and the environment cannot redirect Git
 
 - **Rule:** each child starts from an empty environment plus the login shell's (or, when that
-  lookup fails, the one memegit was started with), less `PWD`, `OLDPWD`, `SHLVL` and `_`
+  lookup fails, the one GitPerseus was started with), less `PWD`, `OLDPWD`, `SHLVL` and `_`
   (`SHELL_SESSION_VARS`) and the variables that redirect Git or that Git sets for its own
   children, with prompts and editors turned off.
 - **Why:** `REDIRECT_VARS` would point Git at another repository, index, object store or
@@ -247,7 +247,7 @@ Four sources are untrusted, and each is handled the same way wherever it enters.
 
 ### Remote names follow one rule
 
-- **Rule:** a remote memegit adds has 1 to 255 bytes of letters, digits, `.`, `_` and `-`, does
+- **Rule:** a remote GitPerseus adds has 1 to 255 bytes of letters, digits, `.`, `_` and `-`, does
   not start with `.` or `-`, does not end with `.` or `.lock`, has no `..`, and is not `HEAD` in
   any letter case.
   A name outside the rule is not kept in a step, not logged (`<name>`), and, when it could hold a
@@ -441,7 +441,7 @@ must pass it.
 - **Where:** `net::SIGN_IN_ENV_REMOVE`, applied through `GitCmd::env_remove` and the read's probe.
 - **Hooks:** such a run also sets `core.hooksPath` to `platform::no_hooks_path()`, so no hook
   starts while the sign-in answers. On Unix that is `/dev/null`, which is not a folder. On
-  Windows (written, not yet built or run there) it is an empty folder of memegit's own. When that
+  Windows (written, not yet built or run there) it is an empty folder of GitPerseus's own. When that
   folder cannot be made safe or is not empty, the run is refused before Git starts
   (`platform::REFUSES_WITHOUT_HOOKS_PATH`, `GitCmd`'s refusal). When the folder is not empty, the sentence
   names it; otherwise it says the folder could not be prepared. The refusal is written to the operation log like a run that could not start. On Unix a
@@ -522,7 +522,7 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
   (`src/features/oplog/text.ts`; `progress.rs`).
 - **An error's message crosses as one line.** Every `CoreError` reaches the interface serialized (a
   command's `Err`, or a field of an event or an answer), and its `message` is serialized through
-  `memegit_core::one_line` (`error.rs`): each character of the set the interface's `oneLine` shows
+  `perseus_core::one_line` (`error.rs`): each character of the set the interface's `oneLine` shows
   as a code point (control characters, line breaks and tabs included, bidirectional marks,
   zero-width and invisible format characters, the line and paragraph separators) is written as
   its escape, as `{:?}` writes it (`\n`, `\u{202e}`); every other character, combining marks,
@@ -557,7 +557,7 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
 ## The Keychain
 
 - **Rule:** the GitHub sign-in is one generic password item in the login Keychain, service
-  `com.memegit.app.github`, account `github.com`; `platform/github/macos.rs` is the only file that
+  `com.gitperseus.app.github`, account `github.com`; `platform/github/macos.rs` is the only file that
   uses the Keychain, and the Keychain's own messages are not shown.
 - **Why:** the token is kept across runs only in the Keychain (`account.rs`); the Keychain's
   message "says nothing the person can act on" (`platform/github/macos.rs`).
@@ -566,6 +566,10 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
   after launch without the person asking (see [github.md](github.md#sign-in-by-the-device-flow)).
 - **Test:** `connecting_keeps_the_token_in_the_store_only` (`account.rs`, with `MemoryStore`)
   holds what is stored.
+- **After the rename:** the item memegit (the app up to 0.2.2) kept, service
+  `com.memegit.app.github`, is never read, written or deleted; the person signs in again and
+  removes it by hand ([../user/installing.md](../user/installing.md#coming-from-memegit)). The
+  same holds for the Windows credential of that name.
 
 ## The clipboard
 
@@ -581,7 +585,7 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
 ## The browser
 
 - **Rule:** the app opens only GitHub's device page and pages it builds itself (a repository, a
-  branch, a commit, a pull request, a repository's pull requests, memegit's access page in the
+  branch, a commit, a pull request, a repository's pull requests, GitPerseus's access page in the
   person's settings, an organisation's sign-on page), each read back and rebuilt byte for byte
   before `/usr/bin/open` runs. An access finding's button sends a tab and a remote's name, never
   an address; the page is built from the app's own mark. GitHub's sign-on header is used only
@@ -657,7 +661,7 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
 ### The person's Git configuration is never changed outside the repository
 
 - **Rule:** the app writes configuration to the repository's own file only: with
-  `git config --local` (upstreams, remotes, `memegit.activeRemote`, `gitflow.*`, and a deleted
+  `git config --local` (upstreams, remotes, `perseus.activeRemote`, `gitflow.*`, and a deleted
   branch's settings in the undo of a branch delete or worktree removal). Settings for one
   command go through the environment or `-c`, never into a file.
 - **Why:** the global and system settings are the person's; the sign-in "honours" them (`net.rs`).
@@ -689,8 +693,12 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
   `discard_removes_an_untracked_symlink_to_a_folder_not_its_target` (`index_ops.rs`).
 - **Branch delete** without force is refused for unmerged commits; the checked-out branch is always
   refused (`branch_ops::branch_delete`). Test: `delete_unmerged_without_force_is_not_merged`.
-- **Remote removal** removes the `memegit.activeRemote` key only when it names the remote, and is
-  refused when the remote changed since the dialog (`remote_manage::remote_remove`).
+- **Remote removal** removes the `perseus.activeRemote` key only when it names the remote, and is
+  refused when the remote changed since the dialog (`remote_manage::remote_remove`). The key of the
+  app before its rename (`memegit.activeRemote`, read while the new one is absent:
+  `refs::chosen_remote`) is never removed nor written; its value is checked as the new key's.
+  Tests: `the_old_key_is_checked_as_the_new_one_and_nothing_of_it_reaches_git`,
+  `a_removal_of_the_remote_the_old_key_names_touches_neither_key`.
 - **Deleting a remote branch** uses `--force-with-lease` at the commit last fetched; one that moved
   is not deleted (`remote_ops::delete_remote_branch`).
 - **Undo folders**: `UndoStore::sweep` removes only folders named for processes that ended, never a
@@ -698,8 +706,10 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
   it (`steps/record.rs`).
 - **A cancelled clone's files** are removed without following links out of the folder. Test:
   `cleanup_after_a_cancelled_clone_never_follows_links_out_of_the_folder` (`remote_ops.rs`).
-- **The SSH key**: `key::remove` deletes only the two files of the key pair; a pending pair of
-  another run is never touched (`key.rs`).
+- **The SSH key**: `key::remove` deletes only the two files of the key pair. A pending pair of
+  another run is removed only when its process has ended, by `key::carry` before it carries
+  memegit's key, and only in the key folder when that is a folder and not a link; a pending pair
+  of a run that is still going is never touched (`key.rs`).
 
 ## Undo never overwrites what moved
 
@@ -716,7 +726,7 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
 
 The feature is described on [auto-resolve.md](auto-resolve.md). It reads three versions of a
 file from the index and the working file, all repository content. It writes the working file,
-its own record and saved copies under `<git dir>/memegit/auto-resolve/`, and, for a file added on
+its own record and saved copies under `<git dir>/perseus/auto-resolve/`, and, for a file added on
 both sides, an empty blob into the object store (`git hash-object -w`).
 
 ### Repository content is merged behind caps, on a thread of its own
@@ -821,9 +831,9 @@ both sides, an empty blob into the object store (`git hash-object -w`).
 - **Rule:** the vendored library runs with a host that grants nothing (`Host::default()`: no
   process, no attribute reader), `validate_merge` is never called, and the vendored copies read
   no environment variable on the merge's path and keep their parse cache in memory only.
-- **Why:** "no library in memegit reads the environment or writes a file the person did not ask
+- **Why:** "no library in GitPerseus reads the environment or writes a file the person did not ask
   for" (`vendor/README.md`, changes 2 and 3).
-- **Where:** `resolve::pure::call_library`; the `memegit:` changes in `vendor/`.
+- **Where:** `resolve::pure::call_library`; the `perseus:` changes in `vendor/`.
 - **Test:** none is named for the environment reads; `vendor/README.md` gives the search to run
   when the crates are updated. The cache is emptied after each run:
   `a_run_empties_the_parse_cache_when_it_ends` (`crates/core/tests/auto_resolve_cache.rs`).

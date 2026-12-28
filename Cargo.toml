@@ -9,7 +9,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-memegit-core = { path = "crates/core" }
+perseus-core = { path = "crates/core" }
 gix = { version = "0.91.0", default-features = false, features = ["sha1", "parallel"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -39,7 +39,7 @@ weave-core = { path = "vendor/weave-core" }
 sem-core = { path = "vendor/sem-core" }
 
 # The app's release build: one codegen unit and fat LTO, for a smaller and faster
-# binary (clean build of `-p memegit` measured at 143 s against 56 s with cargo's
+# binary (clean build of `-p perseus` measured at 143 s against 56 s with cargo's
 # defaults). `cargo bench` builds with it too (the bench profile inherits it).
 [profile.release]
 lto = "fat"

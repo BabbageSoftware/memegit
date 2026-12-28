@@ -9,16 +9,16 @@ looks different, write down what you saw next to the step.
 
 - [ ] 0. In a terminal, in the project folder, run `npm ci && npm run tauri build`
   (see `README.md`, "Building the app"). It ends without an error and the app is at
-  `target/release/bundle/macos/memegit.app`.
+  `target/release/bundle/macos/GitPerseus.app`.
 
 ## Launch
 
-- [ ] 1. Quit memegit if it is running. Open memegit: in Finder, go to the
-  project's `target/release/bundle/macos` folder and double-click `memegit.app`.
+- [ ] 1. Quit GitPerseus if it is running. Open GitPerseus: in Finder, go to the
+  project's `target/release/bundle/macos` folder and double-click `GitPerseus.app`.
   (The app is not signed: if macOS refuses to open it, Control-click it, choose
   **Open**, then **Open** again.)
-- [ ] 2. The memegit window appears within about a second. It shows the name
-  **memegit** and a version number in the middle. Along the top, from the left:
+- [ ] 2. The GitPerseus window appears within about a second. It shows the name
+  **GitPerseus** and a version number in the middle. Along the top, from the left:
   the tabs (none yet), then **Open…**, **New…** and **Clone…**, and **⚙** at the
   far right. No error message is shown.
 
@@ -51,17 +51,17 @@ looks different, write down what you saw next to the step.
 
 ## Close and relaunch
 
-- [ ] 10. With both tabs open, select the second tab. Quit memegit (memegit menu,
+- [ ] 10. With both tabs open, select the second tab. Quit GitPerseus (GitPerseus menu,
   then Quit, or Command-Q).
-- [ ] 11. Open memegit again (step 1). Both tabs come back in the same order,
+- [ ] 11. Open GitPerseus again (step 1). Both tabs come back in the same order,
   and the second tab is selected.
 - [ ] 12. Close the second tab with the **×** on it. Nothing is running in it, so
   it closes without a question. The first tab is selected and its repository is
   shown.
-- [ ] 13. Close the remaining tab. The window shows **memegit** in the middle
+- [ ] 13. Close the remaining tab. The window shows **GitPerseus** in the middle
   again, with your two repositories listed under it as recent repositories.
 - [ ] 14. Click one of the recent repositories. It opens in a tab.
-- [ ] 15. Quit memegit and open it again. Exactly the one tab from step 14 comes
+- [ ] 15. Quit GitPerseus and open it again. Exactly the one tab from step 14 comes
   back.
 
 ## How it felt

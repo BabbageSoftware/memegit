@@ -50,20 +50,20 @@ export function cannotText(reason: CannotUndo): string {
       case "NotSupported":
         return "not supported here";
       case "NoCopy":
-        return "memegit could not keep a copy";
+        return "GitPerseus could not keep a copy";
       case "AddressHeldPassword":
         // Neutral, as the core's reason: the secret may be in the address or in any other
         // setting of the remote (a proxy, an upload-pack command, a branch setting).
-        return "a setting of the remote held a password, so memegit did not keep it";
+        return "a setting of the remote held a password, so GitPerseus did not keep it";
       case "ChangedInSettings":
         // Set up git flow: the core's refusal is the whole sentence; here a phrase.
         return "change it in Git flow settings";
       case "NameOutsideRule":
-        return "the remote's name is outside memegit's name rule, so memegit kept nothing to undo it by";
+        return "the remote's name is outside GitPerseus's name rule, so GitPerseus kept nothing to undo it by";
       case "SettingNotText":
-        return "a setting of the remote is not text, so memegit could not keep it as it is";
+        return "a setting of the remote is not text, so GitPerseus could not keep it as it is";
       case "UpstreamNotKept":
-        return "the earlier upstream was not one memegit can put back";
+        return "the earlier upstream was not one GitPerseus can put back";
       case "OnGithub":
         return "it was done on GitHub";
       case "Dropped":

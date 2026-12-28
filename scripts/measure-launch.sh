@@ -5,13 +5,13 @@
 # fails or the median is 1000 ms or more.
 #
 # Usage: scripts/measure-launch.sh
-# The app binary is target/release/memegit (`npm run tauri build`); MEMEGIT_BIN
+# The app binary is target/release/perseus (`npm run tauri build`); PERSEUS_BIN
 # overrides it. Windows appear briefly. Every process started here is stopped by
 # its process ID on exit, on failure and on Ctrl-C.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-bin="${MEMEGIT_BIN:-$root/target/release/memegit}"
+bin="${PERSEUS_BIN:-$root/target/release/perseus}"
 RUNS=5
 LIMIT_MS=1000
 # The app ends a run itself after 30 s; this catches an app that cannot.
@@ -26,7 +26,7 @@ if [ ! -x "$bin" ]; then
   exit 2
 fi
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/memegit-launch.XXXXXX")"
+work="$(mktemp -d "${TMPDIR:-/tmp}/perseus-launch.XXXXXX")"
 app_pid=""
 
 # stop_app, app_cleanup and the traps that run it, watch_app: scripts/lib/proc.sh.

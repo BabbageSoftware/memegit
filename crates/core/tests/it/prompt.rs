@@ -10,14 +10,14 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use memegit_core::ErrorKind;
-use memegit_core::oplog::OpLog;
-use memegit_core::platform::{locate_git, prompt_connect, prompt_listen};
-use memegit_core::prompt::{
+use perseus_core::ErrorKind;
+use perseus_core::oplog::OpLog;
+use perseus_core::platform::{locate_git, prompt_connect, prompt_listen};
+use perseus_core::prompt::{
     PromptAsker, PromptContext, PromptEvent, PromptHub, PromptOperation, PromptRequest, read_frame,
     write_frame,
 };
-use memegit_core::write::{EnvSource, GitRunner};
+use perseus_core::write::{EnvSource, GitRunner};
 
 /// How long a test waits for something that should happen.
 const WAIT: Duration = Duration::from_secs(10);
@@ -43,7 +43,7 @@ struct Hub {
 }
 
 fn hub() -> Hub {
-    hub_with_timeout(memegit_core::prompt::PROMPT_TIMEOUT)
+    hub_with_timeout(perseus_core::prompt::PROMPT_TIMEOUT)
 }
 
 fn hub_with_timeout(timeout: Duration) -> Hub {
@@ -443,7 +443,7 @@ fn a_stale_socket_file_does_not_stop_the_hub() {
 #[cfg(windows)]
 fn listening_fails_clearly_when_the_endpoint_is_not_a_local_pipe_name() {
     for name in [
-        r"\\server\pipe\memegit-0123",
+        r"\\server\pipe\perseus-0123",
         r"C:\temp\askpass.sock",
         r"\\.\pipe\a.b",
     ] {

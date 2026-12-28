@@ -61,7 +61,7 @@ Enter pressed before that is remembered and sent once the address is accepted.
 
 1. When you are not connected, the tab says `Connect to GitHub to choose from your
    repositories.` with **Connect…**.
-   When your sign-in cannot list repositories, it says `memegit cannot list your repositories
+   When your sign-in cannot list repositories, it says `GitPerseus cannot list your repositories
    yet.` with **Connect again**.
    See [GitHub](github.md).
 2. Once connected, the tab shows your repositories under **Repository**.
@@ -85,9 +85,9 @@ The list:
 - says `The list stopped before it was complete. Try again.` with **Retry** when GitHub stopped
   answering;
 - shows at most 1,000 repositories: `Showing the first 1,000. Type the address for others.`
-- leaves out repositories of an organisation that has not approved memegit: `Missing a repository?
-  Its organisation may not have approved memegit.`, with **Grant access on GitHub**, which opens
-  memegit's page in your GitHub settings (see [GitHub](github.md#when-memegit-has-no-access-to-a-repository));
+- leaves out repositories of an organisation that has not approved GitPerseus: `Missing a repository?
+  Its organisation may not have approved GitPerseus.`, with **Grant access on GitHub**, which opens
+  GitPerseus's page in your GitHub settings (see [GitHub](github.md#when-gitperseus-has-no-access-to-a-repository));
 - shows, for a repository that already has a GitHub remote, a **Related** group first: the
   repository it was forked from, marked `parent`, then its forks.
 
@@ -224,7 +224,7 @@ Enter presses only the button that has focus.
 
 1. Right-click the remote branch and choose `Delete REMOTE/NAME…`.
 2. The dialog `Delete NAME on REMOTE?` says `This removes the branch on the server for everyone.
-   memegit cannot undo it.`
+   GitPerseus cannot undo it.`
    When a local branch tracks it, it says, for example, `Your local branch feature tracks it.
    It is kept.`
 3. Press `Delete REMOTE/NAME`.
@@ -287,8 +287,8 @@ Rename, address and remove:
 - `The branches of NAME would not follow the rename: its fetch setting (remote.NAME.fetch) was
   changed by hand, and Git renames only the usual one. Rename it with git remote rename.`
   Rename it in the [terminal panel](terminal.md).
-- `The remote "NAME" has more than one address; memegit changes only a remote with one.`
-- `The remote "NAME" is set up outside this repository's own settings; memegit changes only
+- `The remote "NAME" has more than one address; GitPerseus changes only a remote with one.`
+- `The remote "NAME" is set up outside this repository's own settings; GitPerseus changes only
   this repository's.`
   Change it where it is set up, in your own Git settings.
 - `The remote "NAME" cannot be used: its name starts with "-".`

@@ -1,4 +1,4 @@
-//! `memegit-fixtures`: writes the benchmark repositories that every speed
+//! `perseus-fixtures`: writes the benchmark repositories that every speed
 //! gate is measured against. A build tool, not part of the shipped app.
 //!
 //! Both fixtures are written through one streamed `git fast-import` with
@@ -21,8 +21,8 @@ use std::time::Instant;
 /// The usage text, printed (as the error) for a wrong command line; it lists each
 /// option's default.
 const USAGE: &str = "usage:
-  memegit-fixtures history <dir> [--commits 100000] [--merge-ratio 0.2] [--max-live 30] [--refs 2000] [--seed 1]
-  memegit-fixtures tree <dir> [--files 50000] [--depth 6] [--modified 200] [--seed 1]";
+  perseus-fixtures history <dir> [--commits 100000] [--merge-ratio 0.2] [--max-live 30] [--refs 2000] [--seed 1]
+  perseus-fixtures tree <dir> [--files 50000] [--depth 6] [--modified 200] [--seed 1]";
 
 /// Author date of the first commit; each later commit is one minute after.
 const START_TIME: u64 = 1_700_000_000;
@@ -66,7 +66,7 @@ const BIG_FILE_LINES: usize = 1000;
 /// speed gates measure.
 const DIFF_TAG: &str = "fixture/diff-2000";
 
-/// A failure is the message printed after `memegit-fixtures: `.
+/// A failure is the message printed after `perseus-fixtures: `.
 type Result<T> = std::result::Result<T, String>;
 
 /// Runs the command line; a failure prints its message to standard error and exits 1.
@@ -75,7 +75,7 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("memegit-fixtures: {message}");
+            eprintln!("perseus-fixtures: {message}");
             ExitCode::FAILURE
         }
     }
@@ -749,7 +749,7 @@ fn write_tree(dir: &Path, options: &TreeOptions) -> Result<()> {
     for file in rng.sample(options.files, options.modified) {
         let path = dir.join(&paths[file]);
         let mut text = tree_text(file, &paths[file]);
-        text.push_str("modified by memegit-fixtures\n");
+        text.push_str("modified by perseus-fixtures\n");
         std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
     }
     Ok(())

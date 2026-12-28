@@ -5,7 +5,7 @@
 //!
 //! Output goes to the interface through `on_data` as raw bytes (an `ArrayBuffer` in the
 //! interface, no JSON), with flow control: the session reads at most
-//! [`READ_CHUNK`](memegit_core::terminal::READ_CHUNK) bytes at a time into a queue of
+//! [`READ_CHUNK`](perseus_core::terminal::READ_CHUNK) bytes at a time into a queue of
 //! [`QUEUE_CHUNKS`] chunks; a pump thread joins what is queued into messages of up to
 //! [`MESSAGE_LIMIT`] bytes and sends one only while the bytes sent and not yet
 //! acknowledged (`term_ack`, once xterm.js has processed them) stay within the session's
@@ -19,13 +19,13 @@
 //! one window of output; it ends when its tab closes or a new session replaces it.
 //!
 //! Nothing here takes a write turn or files a step: what is run in the shell changes the
-//! repository outside memegit's writes, and the tab's file watcher reports what it sees.
+//! repository outside GitPerseus's writes, and the tab's file watcher reports what it sees.
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
-use memegit_core::terminal::{OutputWindow, TermSession};
-use memegit_core::{CoreError, ErrorKind};
+use perseus_core::terminal::{OutputWindow, TermSession};
+use perseus_core::{CoreError, ErrorKind};
 use tauri::ipc::{Channel, InvokeResponseBody, IpcResponse};
 use tauri::{AppHandle, Manager, State};
 
@@ -192,7 +192,7 @@ fn spawn_pump(
 ) -> Result<SyncSender<Output>, CoreError> {
     let (tx, rx) = sync_channel::<Output>(QUEUE_CHUNKS);
     std::thread::Builder::new()
-        .name("memegit-term-pump".into())
+        .name("perseus-term-pump".into())
         .spawn(move || pump(rx, &window, send))
         .map_err(|e| CoreError {
             kind: ErrorKind::Io,
@@ -247,7 +247,7 @@ fn pump(rx: Receiver<Output>, window: &OutputWindow, mut send: impl FnMut(Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memegit_core::terminal::{OUTPUT_WINDOW, READ_CHUNK};
+    use perseus_core::terminal::{OUTPUT_WINDOW, READ_CHUNK};
     use std::collections::HashMap;
     use std::path::Path;
     use std::sync::Mutex;
@@ -477,7 +477,7 @@ mod tests {
         assert!(ok);
         let state = Arc::new(AppState::new(
             dir.path().join("config"),
-            memegit_core::platform::locate_git(),
+            perseus_core::platform::locate_git(),
         ));
         let id = state.open(&root).unwrap().id;
         (dir, state, id)

@@ -1,9 +1,9 @@
 /**
  * How long finding the conflict blocks takes on a file at the diff's size limit with
  * hundreds of blocks: once over the lines, and once per keystroke in the editor. The
- * timing runs only when asked (`MEMEGIT_PERF=1`), as a measurement, never a gate:
+ * timing runs only when asked (`PERSEUS_PERF=1`), as a measurement, never a gate:
  *
- *   MEMEGIT_PERF=1 npx vitest run src/features/conflicts/blocks.perf.test.ts
+ *   PERSEUS_PERF=1 npx vitest run src/features/conflicts/blocks.perf.test.ts
  *
  * What always runs: the file has the blocks it was made with.
  */
@@ -37,7 +37,7 @@ test("a file at the size limit has the blocks it was made with", () => {
   expect(parseConflicts(lines).blocks).toHaveLength(blocks);
 });
 
-test.skipIf(!process.env.MEMEGIT_PERF)("measure: the parse, and one keystroke in the editor", () => {
+test.skipIf(!process.env.PERSEUS_PERF)("measure: the parse, and one keystroke in the editor", () => {
   const { lines, blocks } = bigFile();
   parseConflicts(lines).blocks; // warm up
   const parse: number[] = [];

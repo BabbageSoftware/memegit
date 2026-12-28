@@ -11,7 +11,7 @@ You can bring the changes back later, on the same branch or on another.
 3. Choose **Stash**.
 
 The dialog says "Untracked files are stashed too. Ignored files are not."
-memegit runs `git stash push --include-untracked`.
+GitPerseus runs `git stash push --include-untracked`.
 Staged changes, unstaged changes and untracked files all go into the stash.
 
 With nothing to stash, you see "There are no local changes to stash." and no stash is made.
@@ -68,5 +68,5 @@ See [Undo](undo.md).
   Apply and pop wait until the merge, rebase, cherry-pick or revert is finished or aborted.
 - "Some files have unresolved conflicts. Resolve them first."
 - "The stash list changed. Refresh and try again."
-  Another stash was saved or dropped since the list was read, so memegit did nothing.
-  memegit never acts on a different stash than the one you chose.
+  Another stash was saved or dropped since the list was read, so GitPerseus did nothing.
+  GitPerseus never acts on a different stash than the one you chose.

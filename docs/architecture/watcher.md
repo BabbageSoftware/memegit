@@ -89,7 +89,7 @@ If the repository cannot be opened for reading, nothing counts as ignored and no
 
 ## How events are grouped
 
-The reporting thread (`report`, on a thread named `memegit-watch`) coalesces events into bursts:
+The reporting thread (`report`, on a thread named `perseus-watch`) coalesces events into bursts:
 
 - `QUIET` = 100 ms: a burst is reported once the file system has been quiet this long.
 - `MAX_WAIT` = 500 ms: a continuous storm is still reported at least this often.
@@ -144,7 +144,7 @@ that has none and drops those of closed tabs. It holds the `watchers` lock for a
 new watcher opens its repository (`common_dir`, through `gix_for_read`) and spawns its thread with
 that lock held; it takes the session lock only to copy the tabs, before it starts any. A tab whose
 folder could not be reached at launch gets none. A watcher that fails to start is logged to standard
-error; the tab still works and only misses changes made outside memegit.
+error; the tab still works and only misses changes made outside GitPerseus.
 
 Dropping a `Watcher` stops the event stream first, so no more events arrive, then sends `Stop` to
 the thread and joins it (unless the drop runs on that thread).

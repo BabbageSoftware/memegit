@@ -42,7 +42,7 @@ pub const FORKS_PER_PAGE: u32 = 100;
 pub const STILL_MAKING: &str =
     "The fork is still being made. Add it from \"Add a remote\" in a minute.";
 
-/// The design's sentence for any refusal memegit does not tell apart.
+/// The design's sentence for any refusal GitPerseus does not tell apart.
 pub const REFUSED: &str = "GitHub did not accept that.";
 
 /// Why a request failed. [`sentence`] says it.
@@ -469,7 +469,7 @@ fn github_of(gix: &gix::Repository, remote: &str) -> Option<GithubRepo> {
         .and_then(github_repo_of)
 }
 
-/// Refuses `name` for a new remote: outside the names memegit adds, or taken (letter
+/// Refuses `name` for a new remote: outside the names GitPerseus adds, or taken (letter
 /// case aside, as Git's branches of two such remotes would collide).
 pub fn check_new_remote(repo: &Repo, name: &str) -> Result<()> {
     if !is_remote_name(name) {

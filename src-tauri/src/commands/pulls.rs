@@ -12,17 +12,17 @@
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use memegit_core::github::pulls::{
+use perseus_core::github::pulls::{
     self, Created, GithubRepo, Label, NewPull, OpenPull, PullProblem,
 };
-use memegit_core::github::{GithubAccount, is_login};
-use memegit_core::read::pull_request::{
+use perseus_core::github::{GithubAccount, is_login};
+use perseus_core::read::pull_request::{
     NoPull, PrContext, PrHead, PrPrepare, pr_context, pr_head, with_targets,
 };
-use memegit_core::read::upstream::upstream_configured;
-use memegit_core::write::progress::Progress;
-use memegit_core::write::remote_ops::PushTo;
-use memegit_core::{CoreError, ErrorKind, Result};
+use perseus_core::read::upstream::upstream_configured;
+use perseus_core::write::progress::Progress;
+use perseus_core::write::remote_ops::PushTo;
+use perseus_core::{CoreError, ErrorKind, Result};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
@@ -126,7 +126,7 @@ pub struct PrInput {
     pub reviewers: Vec<String>,
     /// Logins to assign: at most 10, each in a login's shape.
     pub assignees: Vec<String>,
-    /// Label names: at most 20, each in the shape memegit sends (`pulls::is_label_name`).
+    /// Label names: at most 20, each in the shape GitPerseus sends (`pulls::is_label_name`).
     pub labels: Vec<String>,
     /// Push the branch first.
     pub push: bool,
@@ -252,7 +252,7 @@ pub async fn pr_refresh(app: AppHandle, id: RepoId) -> Result<PrRefresh> {
     off_main(app, move |state| refreshed(state, id)).await
 }
 
-/// Opens pull request `number` of repository `id` in the browser, only when memegit knows
+/// Opens pull request `number` of repository `id` in the browser, only when GitPerseus knows
 /// it: one the panel's list holds for the repository, remote and account as they are now;
 /// one held for the current branch; or one created here this session, into the repository
 /// behind the active remote now or into its parent as the held list names it. Any other
@@ -475,7 +475,7 @@ pub(super) fn open(state: &AppState, id: RepoId, number: u32) -> Result<()> {
     if let Ok((key, ..)) = held(state, id, number) {
         return (state.opener())(&pulls::page_address(&key.repo, number));
     }
-    let unknown = || refusal("This pull request is not one memegit knows for this branch.");
+    let unknown = || refusal("This pull request is not one GitPerseus knows for this branch.");
     let now = head(state, id)?.map_err(|_| unknown())?;
     let held = state.pulls().get(&id).is_some_and(|p| {
         p.repo == now.repo
@@ -967,10 +967,10 @@ fn hold(state: &AppState, id: RepoId, repo: &GithubRepo, head: &str, pull: OpenP
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memegit_core::github::test_server::{Reply, Seen, TestServer};
-    use memegit_core::github::{Endpoints, MemoryStore, SecretStore};
-    use memegit_core::oplog::OpLogEntry;
-    use memegit_core::read::pull_request::Standing;
+    use perseus_core::github::test_server::{Reply, Seen, TestServer};
+    use perseus_core::github::{Endpoints, MemoryStore, SecretStore};
+    use perseus_core::oplog::OpLogEntry;
+    use perseus_core::read::pull_request::Standing;
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
@@ -1094,18 +1094,18 @@ mod tests {
     }
 
     fn app(repos: &Repos, account: Account, base: &str) -> App {
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         let heard = Arc::new(Mutex::new(Vec::new()));
         let h = heard.clone();
         state.start_writes(
-            memegit_core::write::EnvSource::fixed(repos.env.clone()),
+            perseus_core::write::EnvSource::fixed(repos.env.clone()),
             move |e| h.lock().unwrap().push(e.clone()),
         );
         let store = Arc::new(MemoryStore::default());
         let value = match account {
             Account::None | Account::NotSetUp => None,
-            Account::CannotList => Some(format!("memegit-github-v2\nocto-me\n-\n{TOKEN}")),
-            Account::Signed => Some(format!("memegit-github-v2\nocto-me\nrepo\n{TOKEN}")),
+            Account::CannotList => Some(format!("perseus-github-v2\nocto-me\n-\n{TOKEN}")),
+            Account::Signed => Some(format!("perseus-github-v2\nocto-me\nrepo\n{TOKEN}")),
         };
         if let Some(value) = value {
             store.save(&value).unwrap();

@@ -1,21 +1,21 @@
 # Getting started
 
-memegit needs Git 2.35 or newer on your Mac.
+GitPerseus needs Git 2.35 or newer on your Mac.
 It runs your own Git for its writes, so what it does is what Git does.
 
-## When memegit cannot start
+## When GitPerseus cannot start
 
-If Git is missing or too old, memegit shows one of these headings instead of the window:
+If Git is missing or too old, GitPerseus shows one of these headings instead of the window:
 
-- "memegit needs Git 2.35 or newer"
-- "memegit cannot find Git"
+- "GitPerseus needs Git 2.35 or newer"
+- "GitPerseus cannot find Git"
 
 Under it you see "Install or update Git, then choose Retry."
 
 1. Install or update Git.
 2. Choose **Retry**.
 
-Any other startup problem shows "memegit could not start" with the reason and a **Retry** button.
+Any other startup problem shows "GitPerseus could not start" with the reason and a **Retry** button.
 
 ## Open a repository
 
@@ -23,10 +23,10 @@ Any other startup problem shows "memegit could not start" with the reason and a 
 2. Pick the folder in the "Open Repository" dialog.
 
 The repository opens in a new tab.
-You can pick any folder inside a repository: memegit finds the repository that contains it.
+You can pick any folder inside a repository: GitPerseus finds the repository that contains it.
 A repository that is already open is not opened twice: its tab becomes active.
 
-memegit refuses two kinds of folder:
+GitPerseus refuses two kinds of folder:
 
 - A folder in no repository: "<folder> is not a Git repository."
 - A bare repository: "<folder> is a bare repository, which has no working files to show."
@@ -37,7 +37,7 @@ memegit refuses two kinds of folder:
 2. Choose **Local only**.
 3. Choose **Choose folder…** and pick a folder in the "Create Repository in Folder" dialog.
 
-memegit runs `git init` in that folder and opens it in a tab.
+GitPerseus runs `git init` in that folder and opens it in a tab.
 The other choice, **On GitHub**, is described in [GitHub](github.md).
 
 ## Clone a repository
@@ -58,7 +58,7 @@ Its progress and a **Cancel** button show at the left end of the status bar whil
 If the address held a password, a notice says once that it was not used and is not saved: Git
 asks for it instead.
 When it finishes, the clone opens in a tab.
-If it fails or you cancel it, memegit leaves nothing behind.
+If it fails or you cancel it, GitPerseus leaves nothing behind.
 A failed clone's notification offers to open the dialog again with the same address and folder.
 
 Do not put a password or a token in the address.
@@ -94,12 +94,12 @@ When the running write is a step of finishing a git flow feature, release or hot
 "The finish stops there."
 See [Git flow](git-flow.md).
 
-Your open tabs come back the next time you start memegit.
+Your open tabs come back the next time you start GitPerseus.
 A tab whose folder is no longer a repository is dropped, and you see
 "<path> is no longer a repository, so its tab was removed."
 
-With no tab open, the window shows the name "memegit", its version, and your recent repositories.
-memegit remembers your 10 most recent repositories.
+With no tab open, the window shows the name "GitPerseus", its version, and your recent repositories.
+GitPerseus remembers your 10 most recent repositories.
 Click one to open it.
 
 ## The window
@@ -137,7 +137,7 @@ Each tab keeps its own selected commit, scroll position, column widths, search a
 
 ## One write at a time
 
-memegit runs one write at a time in each repository.
+GitPerseus runs one write at a time in each repository.
 While a write runs, the left end of the status bar shows what is running, with a small spinner
 and a **Cancel** button.
 A fetch, pull, push or clone also shows Git's phase and percentage there, for example
@@ -161,7 +161,7 @@ shows your write.
 
 ## Confirmations
 
-memegit asks before anything that removes work.
+GitPerseus asks before anything that removes work.
 In each question:
 
 - The button that removes work is filled.

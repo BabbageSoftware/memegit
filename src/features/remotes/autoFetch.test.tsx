@@ -35,7 +35,7 @@ const emit = (name: string, payload: unknown) => act(() => (listeners.map.get(na
 
 const FAILED = {
   id: 1,
-  error: { kind: "GitFailed", message: "Auto fetch failed for memegit", detail: "fatal: Authentication failed", log_entry: 12 },
+  error: { kind: "GitFailed", message: "Auto fetch failed for perseus", detail: "fatal: Authentication failed", log_entry: 12 },
 };
 
 function Shown({ id }: { id: number | null }) {
@@ -66,7 +66,7 @@ test("a failure streak raises one notification with Git's output and its log lin
   expect(notifications()).toHaveLength(1);
   expect(n).toMatchObject({
     kind: "error",
-    message: "Auto fetch failed for memegit",
+    message: "Auto fetch failed for perseus",
     detail: "fatal: Authentication failed",
     logEntry: 12,
     inStatusBar: false,

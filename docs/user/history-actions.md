@@ -26,7 +26,7 @@ See [Committing](committing.md#amend-the-last-commit).
 **Revert abc1234** "Commits the opposite of abc1234's changes on" your current branch.
 The new commit gets Git's usual revert message; no editor opens.
 
-Cherry-pick and revert are disabled for a merge commit, with the reason "memegit cannot do this
+Cherry-pick and revert are disabled for a merge commit, with the reason "GitPerseus cannot do this
 with a merge commit: it needs a choice of parent".
 
 If either stops on a conflict, the conflict banner shows.
@@ -55,7 +55,7 @@ with "HEAD is not on a branch. Switch to a branch to reset it."
 This is also so while a rebase is stopped, because Git leaves HEAD on no branch until the rebase
 ends: use **Abort** or **Continue** in the banner instead.
 
-memegit's hard reset never changes the work inside submodules, even when your Git configuration
+GitPerseus's hard reset never changes the work inside submodules, even when your Git configuration
 sets `submodule.recurse`: a submodule keeps its files and its commit as they are.
 
 ### What happens to your work
@@ -64,7 +64,7 @@ sets `submodule.recurse`: a submodule keeps its files and its commit as they are
 It first says what the reset changes:
 
 - `main moves to abc1234: Fix the parser`
-- `3 commits leave main.`, `1 commit leaves main.` or `No commit leaves main.` memegit counts up
+- `3 commits leave main.`, `1 commit leaves main.` or `No commit leaves main.` GitPerseus counts up
   to 10,000 commits; past that it says `More than 10000 commits leave main.`
 - `Uncommitted changes in 2 files.`, `… in 1 file.` or `No uncommitted changes.` Changes inside a
   submodule are not counted; when there are any, it says `Changes inside submodules stay as they
@@ -92,9 +92,9 @@ The first choice that is not disabled is selected.
    The commits that leave main stay on no branch.
    This choice is disabled with "There are no uncommitted changes."
 3. **Discard everything, then reset.**
-   This is memegit's hard reset, the same as **Reset here: hard** was before memegit asked this
-   question; like every hard reset in memegit, it leaves the work inside submodules as it is.
-   Under it, memegit says whether it can be undone, and what is removed:
+   This is GitPerseus's hard reset, the same as **Reset here: hard** was before GitPerseus asked this
+   question; like every hard reset in GitPerseus, it leaves the work inside submodules as it is.
+   Under it, GitPerseus says whether it can be undone, and what is removed:
    - every staged change, and every unstaged change to a tracked file, is removed (or lost, when
      it cannot be undone);
    - untracked files are kept, except those in the way of files in abc1234: Git overwrites or
@@ -104,14 +104,14 @@ The first choice that is not disabled is selected.
 The first two choices lose nothing:
 
 - When ignored files are in the way, both say "The ignored files in the way are replaced; ⌘Z
-  brings them back.": memegit keeps a copy of them for undo.
+  brings them back.": GitPerseus keeps a copy of them for undo.
   When it cannot keep that copy (more than 5,000 files or 256 MiB, or a file it cannot read),
   both are disabled with "Ignored files are in the way of files in abc1234, and undo cannot keep
   a copy of them. Move them away first."
   That is also so in a repository where undo keeps no copies at all (a sparse checkout or a
   split index), whenever any ignored file is in the way.
   Ignored files inside a folder that is untracked as a whole count too.
-  memegit checks up to 10,000 untracked files where abc1234 has files; when there are more, both
+  GitPerseus checks up to 10,000 untracked files where abc1234 has files; when there are more, both
   are disabled with "Too many untracked files are where the target has files to check each one.
   Move them away first."
 - Both are disabled while an operation such as a merge or a rebase is stopped, or files have
@@ -140,7 +140,7 @@ in its place.
 Applying or popping that stash then stops on that file, because it is already there, and the
 stash stays in the list: move the file away, then apply the stash again.
 
-memegit refuses the reset when a tracked file has become a folder, because the reset would delete
+GitPerseus refuses the reset when a tracked file has become a folder, because the reset would delete
 the files inside it.
 The message ends "Move them away first. Nothing was changed."
 If you moved main, or switched to another branch, after the question opened, the reset is
@@ -182,7 +182,7 @@ Each ⌘Z undoes one of them, the newest first:
   way; the second takes the changes out of the stash and back into their files.
 - **Discard everything**: one ⌘Z puts main and your changes back, when the question said you can.
 
-With the first two choices, the reset can always be undone: when memegit cannot keep the copy
+With the first two choices, the reset can always be undone: when GitPerseus cannot keep the copy
 undo needs, it does not reset, and says so.
 The one exception is a repository where undo keeps no copies at all (a sparse checkout or a split
 index); there no step can be undone (see [Undo](undo.md)).
@@ -200,7 +200,7 @@ For example:
 - `Revert: main does not contain abc1234, so there may be nothing to undo.`
 - `Reset: main would move back to abc1234; 3 commits would leave it.`
 
-Where memegit cannot be sure, it says so, for example `Reset: no preview for this one.`
+Where GitPerseus cannot be sure, it says so, for example `Reset: no preview for this one.`
 Nothing runs until you choose the item.
 
 ## Check out a commit
@@ -241,12 +241,12 @@ commits of main. Reset main to the commit below them instead."
   The branch has no commits.
 - "HEAD is not on a branch. Switch to a branch to rebase its commits interactively."
   HEAD is detached.
-- "These commits include a merge. memegit does not rebase merges interactively."
+- "These commits include a merge. GitPerseus does not rebase merges interactively."
   The commits from here on include a merge commit.
 - "A selection holds at most 200 commits."
   The run is too long.
 
-memegit can also refuse once you have chosen an action:
+GitPerseus can also refuse once you have chosen an action:
 
 - "A <operation> is in progress. Continue or abort it first."
   Finish or abort the merge, rebase, cherry-pick or revert first.

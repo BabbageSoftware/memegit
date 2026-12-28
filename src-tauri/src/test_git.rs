@@ -16,7 +16,7 @@ mod list;
 
 /// The one list with `HOME` at `home` (a folder of the test's own) and
 /// `GIT_CONFIG_GLOBAL` at `global_config` (the test's own file, or `/dev/null`), as a map:
-/// for a Git a test starts and for the writer's [`memegit_core::write::EnvSource::fixed`].
+/// for a Git a test starts and for the writer's [`perseus_core::write::EnvSource::fixed`].
 pub(crate) fn git_env(home: &Path, global_config: &Path) -> HashMap<String, String> {
     list::clean_git_env(home, global_config)
         .into_iter()
@@ -61,7 +61,7 @@ pub(crate) fn git_with(dir: &Path, env: &HashMap<String, String>) -> Command {
 
 /// Set (to the hostile home) only in the child that
 /// [`a_test_s_git_never_sees_the_developer_s_environment`] starts.
-const HOSTILE: &str = "MEMEGIT_APP_TEST_HOSTILE_HOME";
+const HOSTILE: &str = "PERSEUS_APP_TEST_HOSTILE_HOME";
 
 /// Every hostile value contains this, so one search finds any that got through.
 const MARK: &str = "hostile-a3f9";

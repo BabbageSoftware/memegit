@@ -65,7 +65,7 @@ To select the whole diff, press ⌘A (Ctrl+A on Windows and Linux) with the diff
   The diff has more than 20,000 lines, counting the unchanged lines around each change.
 - "The diff editor could not be loaded. Choose the file again to retry."
 - "Could not read this diff."
-  memegit could not read the file's changes.
+  GitPerseus could not read the file's changes.
 
 A file counts as binary when its first 8,000 bytes hold a zero byte.
 A pipe, socket or device also counts as binary.
@@ -87,7 +87,7 @@ If it cannot be read you see "Could not read this commit."
 
 When the active remote is on GitHub, the commit's menu has **Open on GitHub**.
 
-## What memegit never does here
+## What GitPerseus never does here
 
 Reading a diff runs no Git command (blame and a file's history do; see
 [File history and blame](file-history.md)).

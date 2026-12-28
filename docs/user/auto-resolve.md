@@ -1,6 +1,6 @@
 # Automatic conflict resolution
 
-When a merge, rebase, cherry-pick or revert stops with conflicts, memegit can resolve some of the
+When a merge, rebase, cherry-pick or revert stops with conflicts, GitPerseus can resolve some of the
 conflicted files for you.
 It merges each file again by function, class and key, from the three versions Git kept.
 A file is written only when every check passes; every other file is left as it is.
@@ -10,11 +10,11 @@ Resolving conflicts by hand is described on [Conflicts](conflicts.md).
 
 ## When it runs
 
-- When an operation you start in memegit stops with conflicts, and the setting
+- When an operation you start in GitPerseus stops with conflicts, and the setting
   **Resolve conflicts automatically** is on, it runs at once.
   That includes a pull, and a new stop reached by **Continue** or **Skip**.
 - Otherwise the line under the banner offers **Resolve automatically**.
-  It is there when the setting is off, when the operation was started outside memegit (in a
+  It is there when the setting is off, when the operation was started outside GitPerseus (in a
   terminal, say), or when the repository was opened already stopped.
   Its tip says: `Merges each conflicted file again by function, class and key where it safely
   can; nothing is accepted until you press Accept`.
@@ -122,7 +122,7 @@ it with **Save and mark resolved**.
 
 Accepting marks the file resolved: Git stages the file as it is on disk, as **Save and mark
 resolved** does.
-memegit accepts a file only while it holds exactly what was written, at the conflict it was
+GitPerseus accepts a file only while it holds exactly what was written, at the conflict it was
 written for.
 
 ### Accept one file
@@ -130,7 +130,7 @@ written for.
 Press **Accept** in the file's editor.
 Its tip says `Marks this file resolved as it is on disk, if it still holds what was resolved`.
 
-With unsaved edits in the editor, memegit asks first: `Accept src/app.ts as it is on disk?`
+With unsaved edits in the editor, GitPerseus asks first: `Accept src/app.ts as it is on disk?`
 (with the file's name), `It will be accepted as it is on disk. Your unsaved edits to src/app.ts
 in the conflict editor are not part of it and will be dropped.`
 Press **Accept** to go ahead.
@@ -169,7 +169,7 @@ An accept can be undone with ⌘Z (Ctrl+Z on Windows and Linux), as **Save and m
 stopped (see [Undo](undo.md)).
 The file is then conflicted again and keeps the resolved text.
 While it still holds exactly what was written, it is marked as resolved automatically again, and
-its editor offers **Accept** and **Put the conflict back** again: memegit keeps the copy of its
+its editor offers **Accept** and **Put the conflict back** again: GitPerseus keeps the copy of its
 earlier content until the stop ends.
 The same holds for a file you mark resolved yourself, and for a side you take.
 When the file holds your own edits, it is not marked as resolved automatically after the undo,
@@ -183,11 +183,11 @@ Its tip says `Gives the file back what it held before it was resolved automatica
 conflict markers`.
 The file stays conflicted, and you resolve it by hand.
 
-- With unsaved edits in the editor, memegit asks first: `Put the conflict back in src/app.ts?`,
+- With unsaved edits in the editor, GitPerseus asks first: `Put the conflict back in src/app.ts?`,
   `src/app.ts gets back what it held before it was resolved automatically, with its conflict
   markers. Your unsaved edits to it in the conflict editor are kept there, and the editor says the
   file changed on disk.`
-- When the file changed on disk after the list was last read, memegit asks: `src/app.ts changed
+- When the file changed on disk after the list was last read, GitPerseus asks: `src/app.ts changed
   since it was resolved automatically. Put the conflict back anyway?`, `src/app.ts gets back what
   it held before it was resolved automatically, with its conflict markers. Your changes to it
   since then will be lost.`
@@ -300,7 +300,7 @@ The list under the banner gives one of these sentences for each file left:
 | `Git’s attributes file is in conflict. Resolve it first.` | A `.gitattributes` file is conflicted, so no file is tried. |
 | `Automatic resolution needs Git 2.43 or newer.` | See "What it needs". |
 | `It was not changed on both sides.` | One side deleted the file, for example. |
-| `It is not a regular file.` | A version is a symbolic link or a submodule, or the file on disk is not a regular file memegit can read (missing, a link, inside a linked folder, or larger than 8 MiB). |
+| `It is not a regular file.` | A version is a symbolic link or a submodule, or the file on disk is not a regular file GitPerseus can read (missing, a link, inside a linked folder, or larger than 8 MiB). |
 | `It changed while it was being resolved.` | Something else wrote the file during the run; it is left as it is. |
 | `The run reached its limit of files.` | A run tries at most 200 files. |
 | `The file is read-only.` | The file is not replaced. |
@@ -334,7 +334,7 @@ finished.
 ## What it needs
 
 Git 2.43 or newer.
-memegit itself runs with Git 2.35 or newer.
+GitPerseus itself runs with Git 2.35 or newer.
 With an older Git, from the first file that reaches Git's own merge, every file is left with
 `Automatic resolution needs Git 2.43 or newer.`
 
@@ -361,7 +361,7 @@ With an older Git, from the first file that reaches Git's own merge, every file 
   another editor in that moment is what Git stages.
 - After the last file is accepted, the keyboard focus can be on **Continue**.
   Pressing Enter then continues the operation.
-- When an operation of a tab you are not looking at is ended outside memegit and a new one of
+- When an operation of a tab you are not looking at is ended outside GitPerseus and a new one of
   the same kind stops there, the tab can still count the old run.
   **Resolve automatically** is then not offered.
 
@@ -383,24 +383,24 @@ With an older Git, from the first file that reaches Git's own merge, every file 
   Resolve the other files of this stop by hand too: a run is made once per stop.
 - `Conflicts are resolved automatically only while a merge, rebase, cherry-pick or revert is
   stopped.`
-  The operation ended (outside memegit, perhaps) before the run.
+  The operation ended (outside GitPerseus, perhaps) before the run.
 - `"src/app.ts" was not resolved automatically, so there is no conflict to put back.`
   The file was resolved another way, or the conflict changed.
 - `"src/app.ts" cannot be put back: its content from before it was resolved automatically was not
   found.`
-  The copy memegit kept is gone. Take a side, or edit the file by hand.
+  The copy GitPerseus kept is gone. Take a side, or edit the file by hand.
 
-memegit keeps the copies it needs to put a conflict back in the repository's Git folder.
+GitPerseus keeps the copies it needs to put a conflict back in the repository's Git folder.
 It removes a file's copy when it is put back.
-An accepted file, a file marked resolved in memegit, and a file you took a side for keep their
+An accepted file, a file marked resolved in GitPerseus, and a file you took a side for keep their
 copies until the stop ends, so that undoing the accept, the mark or the side taken can offer
 **Put the conflict back** again while the file holds exactly what was written.
-Once a continue, skip or abort you start in memegit has left the stop, every copy of that stop
-is removed; so is it after a commit or any other action in memegit that ends the operation or
+Once a continue, skip or abort you start in GitPerseus has left the stop, every copy of that stop
+is removed; so is it after a commit or any other action in GitPerseus that ends the operation or
 moves it to another stop.
-A file resolved with the merge tool or outside memegit keeps its copy until then.
-After an operation ended outside memegit, or moved to another stop there, they go the next time
-a run starts, or after the next continue, skip, abort or other step in memegit (see
+A file resolved with the merge tool or outside GitPerseus keeps its copy until then.
+After an operation ended outside GitPerseus, or moved to another stop there, they go the next time
+a run starts, or after the next continue, skip, abort or other step in GitPerseus (see
 [Undo](undo.md)).
 Some actions do not count, among them staging and unstaging, taking a side, marking resolved
 (Accept included), the merge tool, saving in the conflict editor, and putting a conflict back.

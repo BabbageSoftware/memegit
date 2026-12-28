@@ -6,8 +6,8 @@
 use std::process::Command;
 
 use crate::common::TestRepo;
-use memegit_core::platform::{MIN_GIT, locate_git, parse_git_version};
-use memegit_core::{ErrorKind, HeadState, Repo, is_branch_name};
+use perseus_core::platform::{MIN_GIT, locate_git, parse_git_version};
+use perseus_core::{ErrorKind, HeadState, Repo, is_branch_name};
 
 #[test]
 fn open_rejects_a_plain_folder() {
@@ -36,7 +36,7 @@ fn open_rejects_a_bare_repository() {
 }
 
 /// The message `e` crosses to the interface with: its serialized `message`.
-fn crossed(e: &memegit_core::CoreError) -> String {
+fn crossed(e: &perseus_core::CoreError) -> String {
     serde_json::to_value(e).unwrap()["message"]
         .as_str()
         .unwrap()
@@ -57,7 +57,7 @@ fn open_names_a_folder_with_hidden_characters_in_one_line() {
     assert_eq!(e.message, format!("{name} is not a Git repository."));
     assert_eq!(
         crossed(&e),
-        format!("{} is not a Git repository.", memegit_core::one_line(name))
+        format!("{} is not a Git repository.", perseus_core::one_line(name))
     );
     assert!(crossed(&e).ends_with(r"/a\nb\u{202e}c\u{200b} is not a Git repository."));
 
@@ -196,7 +196,7 @@ fn head_reports_branch_detached_and_unborn() {
 }
 
 /// Names the folder [`init_in_a_clean_child`] initialises.
-const INIT_DIR: &str = "MEMEGIT_TEST_INIT_DIR";
+const INIT_DIR: &str = "PERSEUS_TEST_INIT_DIR";
 
 /// `Repo::init` runs `git init` with this process's environment, as the app does, and
 /// opens the result in-process: so it runs in a child of this program whose environment
@@ -205,7 +205,7 @@ const INIT_DIR: &str = "MEMEGIT_TEST_INIT_DIR";
 #[test]
 pub(crate) fn init_creates_a_repository_that_opens() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = memegit_core::platform::canonical(tmp.path()).unwrap();
+    let base = perseus_core::platform::canonical(tmp.path()).unwrap();
     let dir = base.join("new project");
     std::fs::create_dir(&dir).unwrap();
     let out = Command::new(std::env::current_exe().unwrap())
@@ -289,7 +289,7 @@ fn user_email_is_what_git_resolves() {
 }
 
 /// Names the repository [`user_email_in_isolation`] reads, and what it must find.
-const EMAIL_REPO: &str = "MEMEGIT_TEST_EMAIL_REPO";
+const EMAIL_REPO: &str = "PERSEUS_TEST_EMAIL_REPO";
 
 /// Runs [`user_email_in_isolation`] in a child of this test binary whose environment
 /// is [`TestRepo::clean_env`] only, which keeps Git's system and global configuration out:
@@ -382,7 +382,7 @@ fn branch_names_are_checked_without_git() {
 
 #[test]
 fn head_oid_is_heads_commit_or_none_before_the_first_commit() {
-    use memegit_core::read::commits::head_oid;
+    use perseus_core::read::commits::head_oid;
     let repo = TestRepo::new();
     // Unborn: `main` has no commits yet.
     assert_eq!(head_oid(&repo.repo()).unwrap(), None);

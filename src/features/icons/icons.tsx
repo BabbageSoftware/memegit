@@ -1,5 +1,5 @@
 /**
- * memegit's own icons, drawn for this app from plain geometry (lines, arcs, circles and
+ * GitPerseus's own icons, drawn for this app from plain geometry (lines, arcs, circles and
  * rectangles) on a 16 px grid. Each is a 1.5 px stroke in `currentColor`, hidden from
  * assistive technology: the button or heading it sits in carries the words.
  */
@@ -287,7 +287,7 @@ export function ErrorMarkIcon({ className }: IconProps) {
   );
 }
 
-/** A triangle with a line and a dot in it: a warning's mark (a remote memegit cannot reach). */
+/** A triangle with a line and a dot in it: a warning's mark (a remote GitPerseus cannot reach). */
 export function WarningMarkIcon({ className }: IconProps) {
   return (
     <Svg className={className}>

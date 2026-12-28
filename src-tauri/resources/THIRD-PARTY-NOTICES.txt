@@ -1,14 +1,14 @@
-memegit: third-party notices
+GitPerseus: third-party notices
 
-memegit itself is released under the MIT licence (see LICENSE, next to this file in the
+GitPerseus itself is released under the MIT licence (see LICENSE, next to this file in the
 app bundle). This file lists the third-party packages whose code ships in the app, with
 each package's licence as its manifest declares it, where its source is, and every
 licence and notice file found in the package's folder (the rule is below). Where a
 package offers a choice of licences, every such text it ships is here.
 
-How the list is made: scripts/third-party-notices.mjs in memegit's repository writes
-it (`npm run notices`). Rust crates: those the app (memegit) and its helper
-(memegit-askpass) reach through normal dependencies in cargo's resolve graph for
+How the list is made: scripts/third-party-notices.mjs in GitPerseus's repository writes
+it (`npm run notices`). Rust crates: those the app (perseus) and its helper
+(perseus-askpass) reach through normal dependencies in cargo's resolve graph for
 aarch64-apple-darwin, x86_64-apple-darwin and x86_64-pc-windows-msvc (one file for
 every system's bundle), proc-macro crates and build-only and dev-only dependencies
 left out. That graph's features are those of the whole workspace, so the Rust list
@@ -2259,7 +2259,7 @@ selectors 0.41.0 (crate)
 
 sem-core 0.29.0 (crate)
   Licence: MIT OR Apache-2.0
-  Source: vendor/sem-core/ in memegit's repository (a modified copy; see vendor/README.md there)
+  Source: vendor/sem-core/ in GitPerseus's repository (a modified copy; see vendor/README.md there)
   Source: https://crates.io/crates/sem-core/0.29.0
   Upstream: https://github.com/Ataraxy-Labs/sem
   File: LICENSE-APACHE, text 15
@@ -2958,7 +2958,7 @@ want 0.3.2 (crate)
 
 weave-core 0.7.0 (crate)
   Licence: MIT OR Apache-2.0
-  Source: vendor/weave-core/ in memegit's repository (a modified copy; see vendor/README.md there)
+  Source: vendor/weave-core/ in GitPerseus's repository (a modified copy; see vendor/README.md there)
   Source: https://crates.io/crates/weave-core/0.7.0
   Upstream: https://github.com/Ataraxy-Labs/weave
   File: LICENSE-APACHE, text 15

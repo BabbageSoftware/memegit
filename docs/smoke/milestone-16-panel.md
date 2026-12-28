@@ -7,8 +7,8 @@ describes. If something looks different, write down what you saw next to the ste
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build`. Start
-  `target/release/bundle/macos/memegit.app` from Finder or the Dock, not from a terminal.
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build`. Start
+  `target/release/bundle/macos/GitPerseus.app` from Finder or the Dock, not from a terminal.
   Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
 - macOS VoiceOver (Cmd+F5 turns it on and off) for the steps that check what is said.
 - The theme is switched in Settings (press Cmd+K, type `Settings`, press Enter): under
@@ -43,7 +43,7 @@ You need:
   ```
 
   The name and e-mail are set in `work` only, not in your global Git settings.
-  `work` is opened in memegit, with `main` checked out. It has two remotes, `origin` (six
+  `work` is opened in GitPerseus, with `main` checked out. It has two remotes, `origin` (six
   branches) and `fork` (one), a remote branch of no configured remote (`upstream-old/main`),
   and a second worktree, `work-a-much-longer-worktree-name`.
 
@@ -60,7 +60,7 @@ You need:
   in this order: the folder `features`, `hotfix-1`, `main`, the folder `release` (part 3).
 - [ ] Point at `main` under `origin`: its tip starts with `origin/main`. Open its menu (`⋯`):
   the menu is about `origin/main`; press Escape. Double-click `hotfix-1` under `origin`:
-  memegit switches to the local `hotfix-1` (the branch for `origin/hotfix-1`), and the
+  GitPerseus switches to the local `hotfix-1` (the branch for `origin/hotfix-1`), and the
   current-branch mark moves to `hotfix-1` under `LOCAL`. Double-click `main` under `LOCAL` to
   switch back.
 - [ ] Click the arrow of `origin`: its branches fold away and the arrow points right; the
@@ -70,7 +70,7 @@ You need:
   Right: it opens. Right-click the `origin` line: its menu is as before. Double-click its
   name: as before.
 - [ ] In a terminal: `git -C ~/pn-smoke/work remote add empty ../remote.git`. Back in
-  memegit, the line `empty` says `no branches yet` and has no arrow and no number. Remove it
+  GitPerseus, the line `empty` says `no branches yet` and has no arrow and no number. Remove it
   again: `git -C ~/pn-smoke/work remote remove empty`.
 - [ ] `upstream-old/main` stands after the last remote, flat, with its full name.
 - [ ] Type `mai` in the filter field: under `origin` and `fork` their `main` lines show
@@ -155,7 +155,7 @@ You need:
 - [ ] Make `main` a priority branch (its menu, `Make main a priority branch`). It stands
   first with its number, flat, outside every folder.
 - [ ] Fold `features`, switch to another tab and back: `features` is still folded. Fold the
-  `TAGS` section too. Quit and start memegit again: `TAGS` and `features` both start open
+  `TAGS` section too. Quit and start GitPerseus again: `TAGS` and `features` both start open
   (neither a section's fold nor a folder's is kept across a restart).
 - [ ] Fold `features`. In a terminal: `git -C ~/pn-smoke/work branch -D features/search`.
   The folder is gone (`login` stands alone as `features/login`). Recreate it:

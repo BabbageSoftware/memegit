@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
-use memegit_core::write::progress::{Progress, Throttle, parse_line};
+use perseus_core::write::progress::{Progress, Throttle, parse_line};
 
 fn progress(phase: &str, percent: Option<u8>) -> Option<Progress> {
     Some(Progress {

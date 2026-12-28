@@ -1,4 +1,4 @@
-//! The operation log: every Git command memegit ran, what it printed, and how it
+//! The operation log: every Git command GitPerseus ran, what it printed, and how it
 //! ended. Shown to the person and possibly pasted into bug reports, so nothing a
 //! secret could hide in is stored unredacted.
 //!
@@ -90,7 +90,7 @@ pub(crate) struct EntryTag {
     pub main: bool,
 }
 
-/// The log of the commands memegit ran, newest last.
+/// The log of the commands GitPerseus ran, newest last.
 pub struct OpLog {
     /// The kept entries, oldest first, at most `MAX_ENTRIES`; every one already redacted.
     entries: Mutex<VecDeque<OpLogEntry>>,

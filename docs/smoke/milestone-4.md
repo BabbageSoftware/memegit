@@ -6,14 +6,14 @@ looks different, write down what you saw next to the step.
 You need:
 
 - A Mac set to switch between Light and Dark in **System Settings → Appearance**.
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). The app is `target/release/bundle/macos/memegit.app`; open it by
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/GitPerseus.app`; open it by
   double-clicking it in Finder.
 - A test repository, made by pasting these lines into Terminal (they create
-  `memegit-smoke-4` on the Desktop; delete it afterwards):
+  `perseus-smoke-4` on the Desktop; delete it afterwards):
 
 ```sh
-mkdir -p ~/Desktop/memegit-smoke-4 && cd ~/Desktop/memegit-smoke-4 && git init -q -b main
+mkdir -p ~/Desktop/perseus-smoke-4 && cd ~/Desktop/perseus-smoke-4 && git init -q -b main
 printf 'one\ntwo\nthree\n' > story.txt
 printf 'keep\n' > notes.txt
 printf 'shared\n' > gone-or-changed.txt
@@ -46,14 +46,14 @@ git commit -qam "Main edits two and the shared file"
 For step 25 you also need a long history to rebase:
 
 ```sh
-mkdir -p ~/Desktop/memegit-smoke-4-long && cd ~/Desktop/memegit-smoke-4-long && git init -q -b main
+mkdir -p ~/Desktop/perseus-smoke-4-long && cd ~/Desktop/perseus-smoke-4-long && git init -q -b main
 printf 'base\n' > base.txt && git add . && git commit -qm base
 git switch -qc long
 for i in $(seq 1 400); do printf '%s\n' "$i" > "f$i.txt"; git add "f$i.txt"; git commit -qm "Long $i"; done
 git switch -q main && printf 'moved\n' > main.txt && git add . && git commit -qm "Main moves" && git switch -q long
 ```
 
-Open `memegit-smoke-4` with **Open…**.
+Open `perseus-smoke-4` with **Open…**.
 
 ## Menus and the toolbar
 
@@ -108,8 +108,8 @@ Open `memegit-smoke-4` with **Open…**.
   confirm **Abort the merge**. The banner goes, and a line says “The merge was
   aborted. HEAD is on main at …”. Dismiss it.
 - [ ] 12a. Merge `feature` again and open `story.txt` in the editor. In Terminal,
-  overwrite it: `printf 'resolved by hand\n' > ~/Desktop/memegit-smoke-4/story.txt`.
-  Back in memegit, before the editor reloads (or after; both are fine), click
+  overwrite it: `printf 'resolved by hand\n' > ~/Desktop/perseus-smoke-4/story.txt`.
+  Back in GitPerseus, before the editor reloads (or after; both are fine), click
   **Take Current branch**. If the editor still showed the old text, a
   confirmation says `story.txt` changed on disk and asks before replacing it;
   **Cancel** leaves the file as you wrote it. Abort the merge.
@@ -148,7 +148,7 @@ Open `memegit-smoke-4` with **Open…**.
   resolution → confirm **Skip commit**. The rebase finishes (Stack 1 and Stack 3
   on top of main, no Stack 2).
 - [ ] 19. Put `stack` back where it was: in Terminal run
-  `git -C ~/Desktop/memegit-smoke-4 reset -q --hard ORIG_HEAD`, so Stack 1, 2
+  `git -C ~/Desktop/perseus-smoke-4 reset -q --hard ORIG_HEAD`, so Stack 1, 2
   and 3 are on `stack` again. Rebase onto `main` again; when it stops, click
   **Abort** → **Abort the rebase**. The line under the toolbar says HEAD is on
   `stack` at the same commit as before the rebase; the graph shows Stack 3 as
@@ -166,7 +166,7 @@ Open `memegit-smoke-4` with **Open…**.
   the editor for the next button (Tab never types a tab here). Undo back to the
   original text so “unsaved edits” disappears.
 - [ ] 19c. With `story.txt` open and unedited, run in Terminal
-  `cd ~/Desktop/memegit-smoke-4 && printf 'changed outside\n' >> story.txt`: the
+  `cd ~/Desktop/perseus-smoke-4 && printf 'changed outside\n' >> story.txt`: the
   editor shows the new last line by itself. Now type something in the editor and
   run the same command again: your text stays, the header says “changed on
   disk” and a note explains it. Click **Save**: a confirmation says the newer
@@ -192,7 +192,7 @@ Open `memegit-smoke-4` with **Open…**.
   with **Take Current branch**.
 - [ ] 22. Right-click the stash → **Drop stash 0…**. The confirmation names the
   stash's message and says its changes are lost. While it is open, run in
-  Terminal: `cd ~/Desktop/memegit-smoke-4 && echo x >> notes.txt && git stash -q`.
+  Terminal: `cd ~/Desktop/perseus-smoke-4 && echo x >> notes.txt && git stash -q`.
   The confirmation closes by itself: the list changed under it, and nothing was
   dropped (the old stash is now at index 1). If you manage to confirm before the
   list is read again, the core refuses instead: a notice says “The stash list
@@ -218,14 +218,14 @@ Open `memegit-smoke-4` with **Open…**.
 
 ## A long operation
 
-- [ ] 25. Open `memegit-smoke-4-long` (on `long`). Right-click `main` → **Rebase
+- [ ] 25. Open `perseus-smoke-4-long` (on `long`). Right-click `main` → **Rebase
   long onto main**. While it runs, the left end of the status bar says “Rebasing onto
   main” with a small spinner and a **Cancel** button; **Branch**, **Stash**, every Stage/Unstage button
   and every menu item are disabled, their tooltips saying to wait for
   “Rebasing onto main” to finish. Clicking them does nothing. When it ends the
   status bar's running item goes and they are enabled again.
 - [ ] 25a. Start the same rebase again (put `long` back first with
-  `git -C ~/Desktop/memegit-smoke-4-long reset -q --hard ORIG_HEAD` if needed)
+  `git -C ~/Desktop/perseus-smoke-4-long reset -q --hard ORIG_HEAD` if needed)
   and press **Cancel** at the left end of the status bar while it runs. It reads
   “Cancelling…”, then the running item goes without a failure notice. Git's own state
   decides what is left: either no rebase started, or a stopped rebase whose
@@ -234,7 +234,7 @@ Open `memegit-smoke-4` with **Open…**.
 ## Withdrawing and the theme
 
 - [ ] 26. Open `feature`'s menu, then in Terminal delete it (`git -C
-  ~/Desktop/memegit-smoke-4 branch -D feature`). The menu closes by itself.
+  ~/Desktop/perseus-smoke-4 branch -D feature`). The menu closes by itself.
 - [ ] 27. Switch the system between Light and Dark: menus, dialogs, the banner,
   the status bar's running item and the conflict editor follow, with destructive items in
   the danger colour in both.

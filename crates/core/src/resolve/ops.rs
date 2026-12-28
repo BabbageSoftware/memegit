@@ -859,7 +859,7 @@ async fn git_left(
     #[cfg(any(test, feature = "test-support"))]
     if hooks::old_git(turn.repo().git_dir()) {
         // An option no Git knows: the same usage exit an older Git gives `--object-id`.
-        args.push("--memegit-test-unknown-option".to_owned());
+        args.push("--perseus-test-unknown-option".to_owned());
     }
     args.extend([id(1), base, id(2)]);
     // The exit code is the number of conflicts (up to 127); 129 is the usage exit of a Git

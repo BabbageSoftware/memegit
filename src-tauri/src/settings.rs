@@ -10,14 +10,14 @@ use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
-use memegit_core::graph::priority_glob;
-use memegit_core::write::conflict_ops::create_temp;
-use memegit_core::write::remote_ops::PullMode;
-use memegit_core::{CoreError, ErrorKind, Result};
+use perseus_core::graph::priority_glob;
+use perseus_core::write::conflict_ops::create_temp;
+use perseus_core::write::remote_ops::PullMode;
+use perseus_core::{CoreError, ErrorKind, Result};
 use serde::{Deserialize, Serialize};
 
 /// The settings file's name, in the app's config folder.
-const FILE: &str = "settings.json";
+pub(crate) const FILE: &str = "settings.json";
 
 /// Commits a repository's graph loads unless the settings say otherwise.
 pub const DEFAULT_GRAPH_COMMIT_LIMIT: u32 = 1000;
@@ -74,7 +74,7 @@ pub struct Settings {
     /// and for a file written before the setting existed.
     #[serde(deserialize_with = "false_or_true")]
     pub auto_resolve_conflicts: bool,
-    /// Whether a new version of memegit is downloaded in the background and installed when
+    /// Whether a new version of GitPerseus is downloaded in the background and installed when
     /// the app quits, without asking: `None` until the person answers the question asked
     /// at the first start (and for a file written before the setting existed, or a value
     /// that is not `true` or `false`).
@@ -227,10 +227,10 @@ pub fn load(dir: &Path) -> Settings {
 /// the app has in flight is never taken.
 const LEFTOVER_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
 
-/// Whether `name` is exactly a name `create_temp` makes: `.memegit-`, 12 lowercase hex
+/// Whether `name` is exactly a name `create_temp` makes: `.perseus-`, 12 lowercase hex
 /// digits, `.tmp`.
 fn is_leftover_name(name: &str) -> bool {
-    name.strip_prefix(".memegit-")
+    name.strip_prefix(".perseus-")
         .and_then(|rest| rest.strip_suffix(".tmp"))
         .is_some_and(|hex| {
             hex.len() == 12 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -279,14 +279,23 @@ pub fn read(dir: &Path) -> std::io::Result<Settings> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
         Err(e) => return Err(e),
     };
-    match serde_json::from_slice(&bytes) {
-        Ok(settings) => Ok(settings),
-        Err(_) => {
+    match parse(&bytes) {
+        Some(settings) => Ok(settings),
+        None => {
             // Keep the unreadable file for the user; a failed rename only loses the copy.
             let _ = std::fs::rename(&path, dir.join(format!("{FILE}.bad")));
             Ok(Settings::default())
         }
     }
+}
+
+/// The settings in a settings file's `bytes`, each field checked as its `deserialize_with`
+/// says (a value out of range brought in or dropped, an unknown field ignored); `None` when
+/// they are not a JSON object of settings. The one parse of a settings file, the app's own
+/// ([`read`]) and the one carried over from before the app's rename
+/// ([`crate::carry_over`]).
+pub(crate) fn parse(bytes: &[u8]) -> Option<Settings> {
+    serde_json::from_slice(bytes).ok()
 }
 
 /// Whether a change must be written at once: when anything but the active tab changed.
@@ -319,7 +328,7 @@ pub fn save(dir: &Path, settings: &Settings, sync: bool) -> Result<()> {
         .and_then(|()| if sync { file.sync_all() } else { Ok(()) });
     drop(file);
     written
-        .and_then(|()| memegit_core::platform::rename_over(&tmp, &path))
+        .and_then(|()| perseus_core::platform::rename_over(&tmp, &path))
         .map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             fail(e)
@@ -855,8 +864,8 @@ mod tests {
         #[cfg(unix)]
         let elsewhere = tempfile::tempdir().unwrap();
         let hours = std::time::Duration::from_secs(2 * 3600);
-        let old = ".memegit-0123456789ab.tmp";
-        let fresh = ".memegit-ba9876543210.tmp";
+        let old = ".perseus-0123456789ab.tmp";
+        let fresh = ".perseus-ba9876543210.tmp";
         for name in [old, fresh] {
             std::fs::write(dir.path().join(name), b"{").unwrap();
         }
@@ -864,11 +873,11 @@ mod tests {
         // Not the pattern `create_temp` makes: kept however old. (Capital hex digits are
         // checked by `is_leftover_name`'s own test: this volume may not tell the case apart.)
         let others = [
-            ".memegit-0123456789gh.tmp",
-            ".memegit-0123456789a.tmp",
-            ".memegit-0123456789abc.tmp",
-            "memegit-0123456789ab.tmp",
-            ".memegit-0123456789ab.tmp.bak",
+            ".perseus-0123456789gh.tmp",
+            ".perseus-0123456789a.tmp",
+            ".perseus-0123456789abc.tmp",
+            "perseus-0123456789ab.tmp",
+            ".perseus-0123456789ab.tmp.bak",
             "settings.json.tmp",
             "notes.txt",
         ];
@@ -883,7 +892,7 @@ mod tests {
             let target = elsewhere.path().join("target");
             std::fs::write(&target, b"keep me").unwrap();
             modified_ago(&target, hours);
-            let link = ".memegit-aaaaaaaaaaaa.tmp";
+            let link = ".perseus-aaaaaaaaaaaa.tmp";
             std::os::unix::fs::symlink(&target, dir.path().join(link)).unwrap();
             (target, link)
         };
@@ -911,15 +920,15 @@ mod tests {
 
     #[test]
     fn a_leftover_name_is_exactly_the_one_create_temp_makes() {
-        assert!(is_leftover_name(".memegit-0123456789ab.tmp"));
+        assert!(is_leftover_name(".perseus-0123456789ab.tmp"));
         for name in [
-            ".memegit-0123456789AB.tmp",
-            ".memegit-0123456789gh.tmp",
-            ".memegit-0123456789a.tmp",
-            ".memegit-0123456789abc.tmp",
-            ".memegit-0123456789ab.tmp.bak",
-            "memegit-0123456789ab.tmp",
-            ".memegit-.tmp",
+            ".perseus-0123456789AB.tmp",
+            ".perseus-0123456789gh.tmp",
+            ".perseus-0123456789a.tmp",
+            ".perseus-0123456789abc.tmp",
+            ".perseus-0123456789ab.tmp.bak",
+            "perseus-0123456789ab.tmp",
+            ".perseus-.tmp",
             "settings.json.tmp",
         ] {
             assert!(!is_leftover_name(name), "{name}");

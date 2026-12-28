@@ -1,6 +1,6 @@
-# memegit documentation
+# GitPerseus documentation
 
-memegit is a Git client for Windows and macOS. Its documentation has four parts, each for a different reader.
+GitPerseus is a Git client for Windows and macOS. Its documentation has four parts, each for a different reader.
 Start with the part that fits what you want to do.
 
 | Part | For | What it holds |
@@ -14,7 +14,7 @@ Start with the part that fits what you want to do.
 
 For the person using the app:
 
-- [Installing memegit](user/installing.md)
+- [Installing GitPerseus](user/installing.md)
 - [Getting started](user/getting-started.md)
 - [Conflicts](user/conflicts.md) and [Automatic conflict resolution](user/auto-resolve.md)
 - [Undo](user/undo.md)
@@ -33,7 +33,7 @@ For a developer:
 
 ## The project
 
-[project.md](project.md) says where memegit stands (its version and the systems it runs on) and
+[project.md](project.md) says where GitPerseus stands (its version and the systems it runs on) and
 names the projects it is built on.
 
 ## Manual checks

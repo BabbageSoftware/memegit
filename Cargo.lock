@@ -2891,63 +2891,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
-name = "memegit"
-version = "0.2.2"
-dependencies = [
- "dirs",
- "memegit-core",
- "serde",
- "serde_json",
- "specta",
- "specta-typescript",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-updater",
- "tauri-specta",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "memegit-askpass"
-version = "0.2.2"
-dependencies = [
- "memegit-core",
- "tempfile",
- "tokio",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "memegit-core"
-version = "0.2.2"
-dependencies = [
- "gix",
- "libc",
- "memegit-core",
- "notify",
- "portable-pty",
- "security-framework",
- "sem-core",
- "serde",
- "serde_json",
- "specta",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "toml 0.8.23",
- "unicode-normalization",
- "ureq",
- "weave-core",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "memegit-fixtures"
-version = "0.2.2"
-
-[[package]]
 name = "memmap2"
 version = "0.9.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3496,6 +3439,63 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+
+[[package]]
+name = "perseus"
+version = "0.2.2"
+dependencies = [
+ "dirs",
+ "perseus-core",
+ "serde",
+ "serde_json",
+ "specta",
+ "specta-typescript",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-updater",
+ "tauri-specta",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "perseus-askpass"
+version = "0.2.2"
+dependencies = [
+ "perseus-core",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "perseus-core"
+version = "0.2.2"
+dependencies = [
+ "gix",
+ "libc",
+ "notify",
+ "perseus-core",
+ "portable-pty",
+ "security-framework",
+ "sem-core",
+ "serde",
+ "serde_json",
+ "specta",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 0.8.23",
+ "unicode-normalization",
+ "ureq",
+ "weave-core",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "perseus-fixtures"
+version = "0.2.2"
 
 [[package]]
 name = "phf"

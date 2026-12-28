@@ -65,7 +65,7 @@ node numbers. No rows are known until it is complete.
 The command layer decides which to run (`GraphSlot::exact` in `state.rs`): once a graph of a tab
 needed the exact walk, every later graph of that tab is exact.
 
-Both walks run on a thread named `memegit-graph`. `start` and `start_exact` return at once. Each
+Both walks run on a thread named `perseus-graph`. `start` and `start_exact` return at once. Each
 walk opens its own `gix` handle (`Repo::gix_for_read`), so the pack and index pages it maps leave
 resident memory when it ends. A panic in the walk becomes the error "Reading the history stopped
 unexpectedly." with the rows before it kept. Dropping the store sets its stop flag and unparks the
@@ -87,7 +87,7 @@ on, the last row placed is held back from `known`: its lines depend on the row a
 (`Walk::publish`, `share_rows` in `store.rs`).
 
 Progress goes to the `on_progress` callback at most once every `REPORT_EVERY` = 100 ms. A report
-held back by that pacing is delivered by a timer thread (`memegit-graph-report`, started at the
+held back by that pacing is delivered by a timer thread (`perseus-graph-report`, started at the
 first report held back) once the interval has passed, so a quiet stretch never leaves a stale
 count. The last report has `complete: true`; the final report waits out the rest of the interval
 rather than skipping it. Nothing is reported once the store is dropped.
@@ -407,7 +407,7 @@ changes. A scroll, a key, a press elsewhere, a drag and new rows hide it.
 
 ## The numbers it is held to
 
-Core, `cargo bench -p memegit-core --bench graph -- --gate`, on the 100,000-commit fixture
+Core, `cargo bench -p perseus-core --bench graph -- --gate`, on the 100,000-commit fixture
 (`target/fixtures/history`, made by `npm run fixtures`), each store started with the fixture's size
 as its limit (`crates/core/benches/graph.rs`):
 

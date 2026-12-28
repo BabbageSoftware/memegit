@@ -185,7 +185,7 @@ fn enabled_flag() -> &'static AtomicBool {
         // extractor has passed `diff_oracle` yet; until one does, turning the
         // feature on must change nothing observable.
         let compiled = cfg!(feature = "oxc-fastpath");
-        // memegit: the `SEM_FASTPATH` environment read is removed; the fast
+        // perseus: the `SEM_FASTPATH` environment read is removed; the fast
         // path stays off (it is not compiled either). See vendor/README.md.
         let opted_in = false;
         AtomicBool::new(compiled && opted_in)

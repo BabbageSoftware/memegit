@@ -45,11 +45,11 @@ test("progress of a fetch with the same cancel state does not render the workspa
     </>,
   );
   await settle();
-  const fetching = fetchRepo(3, "memegit");
+  const fetching = fetchRepo(3, "perseus");
   await settle();
   const opId = remoteOps()[0].opId;
   // The status bar's running indicator offers Cancel for the fetch.
-  const cancel = () => screen.queryByRole("button", { name: "Cancel Fetching memegit" }) as HTMLButtonElement | null;
+  const cancel = () => screen.queryByRole("button", { name: "Cancel Fetching perseus" }) as HTMLButtonElement | null;
   expect(cancel()!.disabled).toBe(false);
 
   const before = renders();
@@ -81,15 +81,15 @@ test("the palette's Cancel of a fetch says Cancelling… when the fetch's own Ca
   commands.fetchAll.mockReturnValue(new Promise((_, reject) => (fail = reject)));
   render(<Workspace repoId={3} onError={() => {}} />);
   await settle();
-  const fetching = fetchRepo(3, "memegit");
+  const fetching = fetchRepo(3, "perseus");
   await settle();
   const opId = remoteOps()[0].opId;
   const cancel = () => paletteActions(null, workspaceContext()).find((e) => e.id === "write.cancel");
-  expect([cancel()?.label, cancel()?.disabled]).toEqual(["Cancel Fetching memegit", null]);
+  expect([cancel()?.label, cancel()?.disabled]).toEqual(["Cancel Fetching perseus", null]);
   commands.opCancel.mockResolvedValue(null);
   act(() => cancelOp(opId));
   await settle();
-  expect([cancel()?.label, cancel()?.disabled]).toEqual(["Cancel Fetching memegit", "Cancelling…"]);
+  expect([cancel()?.label, cancel()?.disabled]).toEqual(["Cancel Fetching perseus", "Cancelling…"]);
   await act(async () => fail({ kind: "Cancelled", message: "The Git command was cancelled.", detail: null }));
   await fetching;
   await settle();

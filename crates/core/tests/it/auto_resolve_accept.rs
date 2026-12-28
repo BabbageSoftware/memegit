@@ -5,12 +5,12 @@
 use std::path::PathBuf;
 
 use crate::common::{self, TestRepo};
-use memegit_core::ErrorKind;
-use memegit_core::resolve::ops::auto_resolved;
-use memegit_core::resolve::{
+use perseus_core::ErrorKind;
+use perseus_core::resolve::ops::auto_resolved;
+use perseus_core::resolve::{
     ACCEPT_REFUSED, AutoAccept, AutoOutcome, NOT_CONFLICTED, NotTried, PutBack,
 };
-use memegit_core::write::{FastForward, OpOutcome};
+use perseus_core::write::{FastForward, OpOutcome};
 
 fn fixture(case: &str, file: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -50,7 +50,7 @@ fn conflicted(repo: &TestRepo) -> Vec<String> {
 }
 
 fn record(repo: &TestRepo) -> PathBuf {
-    repo.path().join(".git/memegit/auto-resolve/record.json")
+    repo.path().join(".git/perseus/auto-resolve/record.json")
 }
 
 fn paths(list: &[&str]) -> Vec<String> {
@@ -173,7 +173,7 @@ async fn a_disk_failure_is_said_as_one() {
     let repo = merged(&[ADD_FNS]).await;
     let before = repo.read("src/lib.rs");
     // The folder the run keeps its files in cannot be made.
-    let folder = repo.path().join(".git/memegit/auto-resolve");
+    let folder = repo.path().join(".git/perseus/auto-resolve");
     std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
     std::fs::write(&folder, b"a file").unwrap();
     let (writer, _) = repo.writer();
@@ -203,11 +203,11 @@ async fn a_read_only_file_is_not_replaced() {
         }
     );
     assert_eq!(repo.read("src/lib.rs"), before);
-    assert!(!repo.path().join(".git/memegit/auto-resolve").exists());
+    assert!(!repo.path().join(".git/perseus/auto-resolve").exists());
 }
 
 fn store(repo: &TestRepo) -> PathBuf {
-    repo.path().join(".git/memegit/auto-resolve")
+    repo.path().join(".git/perseus/auto-resolve")
 }
 
 /// The saved bytes kept in the store, one file per path written.
@@ -466,7 +466,7 @@ async fn undoing_a_side_taken_lists_the_file_again() {
     let (writer, _) = repo.writer();
     writer.auto_resolve(None).await.unwrap();
     writer
-        .conflict_take("src/lib.rs", memegit_core::write::ConflictSide::Theirs)
+        .conflict_take("src/lib.rs", perseus_core::write::ConflictSide::Theirs)
         .await
         .unwrap();
     assert!(listed(&repo).is_empty());
@@ -490,7 +490,7 @@ async fn undoing_a_side_taken_on_an_edited_file_keeps_the_edits_safe() {
     writer.auto_resolve(None).await.unwrap();
     repo.write("src/lib.rs", b"edited by hand\n");
     writer
-        .conflict_take("src/lib.rs", memegit_core::write::ConflictSide::Ours)
+        .conflict_take("src/lib.rs", perseus_core::write::ConflictSide::Ours)
         .await
         .unwrap();
     common::undo_newest(&writer).await.unwrap();
@@ -502,4 +502,60 @@ async fn undoing_a_side_taken_on_an_edited_file_keeps_the_edits_safe() {
         PutBack::Changed
     );
     assert_eq!(repo.read("src/lib.rs"), b"edited by hand\n");
+}
+
+/// What automatic resolution kept while the app was called memegit (up to 0.2.2), in
+/// `.git/memegit/auto-resolve`, is read while the new folder is absent: the file is listed,
+/// its conflict can be put back, and the old folder goes with its last entry.
+#[tokio::test(flavor = "current_thread")]
+async fn what_the_app_kept_before_its_rename_is_still_put_back() {
+    let repo = merged(&[ADD_FNS, REAL]).await;
+    let before = repo.read("src/lib.rs");
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    drop(writer);
+    let old = repo.path().join(".git/memegit/auto-resolve");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::rename(store(&repo), &old).unwrap();
+
+    assert_eq!(listed(&repo), ["src/lib.rs"]);
+    let (writer, _) = repo.writer();
+    assert_eq!(
+        writer.auto_put_back("src/lib.rs", false).await.unwrap(),
+        PutBack::Done
+    );
+    assert_eq!(repo.read("src/lib.rs"), before);
+    assert_eq!(conflicted(&repo), ["src/lib.rs", "src/real.rs"]);
+    assert!(!old.exists());
+    assert!(!store(&repo).exists());
+}
+
+/// The new folder wins over the old one, and a link at the old name is never followed.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn the_old_folder_is_not_read_beside_the_new_one_nor_through_a_link() {
+    let repo = merged(&[ADD_FNS, REAL]).await;
+    let (writer, _) = repo.writer();
+    writer.auto_resolve(None).await.unwrap();
+    drop(writer);
+    let old = repo.path().join(".git/memegit/auto-resolve");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    // A copy at the old name while the new folder holds an empty record: not listed.
+    let copy = |from: &std::path::Path, to: &std::path::Path| {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    };
+    copy(&store(&repo), &old);
+    std::fs::write(record(&repo), b"{}").unwrap();
+    assert!(listed(&repo).is_empty());
+    // A link at the old name, with no new folder: not listed either.
+    std::fs::remove_dir_all(store(&repo)).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let moved = elsewhere.path().join("kept");
+    std::fs::rename(&old, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &old).unwrap();
+    assert!(listed(&repo).is_empty());
 }

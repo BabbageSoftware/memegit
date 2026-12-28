@@ -38,7 +38,7 @@ pub(crate) const REDIRECT_VARS: [&str; 8] = [
 ];
 
 /// Variables Git sets for its own children (hooks, aliases). Inherited when
-/// memegit is started from inside one, they would change what Git does; removed
+/// GitPerseus is started from inside one, they would change what Git does; removed
 /// unless [`GitCmd::extra_env`] sets them.
 pub(crate) const GIT_CHILD_VARS: [&str; 5] = [
     "GIT_CONFIG_PARAMETERS",
@@ -69,7 +69,7 @@ const TRACE2_OFF: [&str; 3] = ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PER
 /// With `submodule.recurse=true` Git makes the commands that write the working tree
 /// (`switch`, `checkout`, `restore`, `reset`, `read-tree`, a merge's or a cherry-pick's
 /// `--abort`) write inside each submodule's working tree too: a switch puts back a file
-/// edited there, a restore of the submodule's entry empties its index. memegit's questions
+/// edited there, a restore of the submodule's entry empties its index. GitPerseus's questions
 /// never name a file inside a submodule and its undo keeps no copy of one, so that work
 /// would be lost with no way back. The rule is the other way round from a list of the
 /// commands that write, so a command added later, or one whose Git learns to recurse, is
@@ -132,7 +132,7 @@ const GLOBAL_OPTIONS_WITH_VALUE: [&str; 7] = [
 ];
 
 /// Git's options before the subcommand that take no value: [`VALUELESS_GLOBAL_OPTIONS`],
-/// and those no memegit command uses but that may still lead one.
+/// and those no GitPerseus command uses but that may still lead one.
 const OTHER_VALUELESS_GLOBAL_OPTIONS: [&str; 11] = [
     "-p",
     "--paginate",
@@ -200,9 +200,9 @@ fn sets_submodule_recurse(args: &[String]) -> bool {
 }
 
 /// What [`GitRunner::run`] answers, with nothing run, for a command whose own arguments
-/// set `submodule.recurse` ([`sets_submodule_recurse`]): a mistake in memegit.
+/// set `submodule.recurse` ([`sets_submodule_recurse`]): a mistake in GitPerseus.
 const SETS_SUBMODULE_RECURSE: &str =
-    "memegit refused to run a Git command that sets submodule.recurse itself. Nothing was run.";
+    "GitPerseus refused to run a Git command that sets submodule.recurse itself. Nothing was run.";
 
 /// The settings `git args` gets through the environment: the command's own `config`,
 /// then `submodule.recurse=false` unless the command keeps the person's setting
@@ -218,16 +218,16 @@ fn command_config(args: &[String], mut config: Vec<(String, String)>) -> Vec<(St
 }
 
 /// Where the askpass helper finds the prompt socket, and the token it presents.
-const ASKPASS_SOCK: &str = "MEMEGIT_ASKPASS_SOCK";
+const ASKPASS_SOCK: &str = "PERSEUS_ASKPASS_SOCK";
 /// The variable holding the run's prompt token, which the askpass helper presents with
 /// each question; the hub refuses a question that comes with no live token. Set only from
 /// the token issued for this run: an inherited value is always removed (`child_env`).
-const ASKPASS_TOKEN: &str = "MEMEGIT_ASKPASS_TOKEN";
+const ASKPASS_TOKEN: &str = "PERSEUS_ASKPASS_TOKEN";
 
 /// What a sign-in run that failed after a refused or unexpected question ends with: the
 /// design's sentence, with nothing of Git's.
-pub const SIGN_IN_FAILED: &str = "memegit could not sign in to GitHub for this run. Connect \
-                                  again, or ask the organisation to allow memegit.";
+pub const SIGN_IN_FAILED: &str = "GitPerseus could not sign in to GitHub for this run. Connect \
+                                  again, or ask the organisation to allow GitPerseus.";
 
 /// What an answered sign-in push ends with when GitHub refused it because the account may
 /// not write to the repository: the app's sentence, with nothing of Git's.
@@ -691,7 +691,7 @@ impl GitRunner {
         {
             return Err(CoreError {
                 kind: ErrorKind::Io,
-                message: "memegit can no longer ask for passwords. Restart memegit.".into(),
+                message: "GitPerseus can no longer ask for passwords. Restart GitPerseus.".into(),
                 detail: None,
                 log_entry: None,
                 access: None,
@@ -782,7 +782,7 @@ impl GitRunner {
         };
         if let Some(Ran::Cut) = finished {
             child.end_and_reap().await;
-            let entry = log(None, "[ended: it printed more than memegit reads]");
+            let entry = log(None, "[ended: it printed more than GitPerseus reads]");
             return Ok(GitOutput {
                 code: -1,
                 stdout: Vec::new(),
@@ -1054,7 +1054,7 @@ impl GitRunner {
         }
     }
 
-    /// Records `words`, a line about work memegit did in-process, in the log as an entry of
+    /// Records `words`, a line about work GitPerseus did in-process, in the log as an entry of
     /// repository `repo` and of the current step (see [`scope`]); `action` when the line
     /// is one of an undo's actions, which may be the step's main entry. Returns its `seq`.
     pub(crate) fn log_line(
@@ -1314,9 +1314,9 @@ fn without_subjects(text: &str) -> String {
 }
 
 /// Whether `line` is the note [`CappedBytes`] puts where it cut standard error:
-/// `[memegit: <n> bytes of Git's output were cut here]`.
+/// `[GitPerseus: <n> bytes of Git's output were cut here]`.
 fn is_cut_note(line: &str) -> bool {
-    line.strip_prefix("[memegit: ")
+    line.strip_prefix("[GitPerseus: ")
         .and_then(|l| l.strip_suffix(" bytes of Git's output were cut here]"))
         .is_some_and(is_number)
 }
@@ -1861,7 +1861,7 @@ impl CappedBytes {
         let mut text = String::from_utf8_lossy(&self.head).into_owned();
         if self.dropped > 0 {
             text.push_str(&format!(
-                "\n[memegit: {} bytes of Git's output were cut here]\n",
+                "\n[GitPerseus: {} bytes of Git's output were cut here]\n",
                 self.dropped
             ));
         }
@@ -2186,8 +2186,8 @@ mod tests {
             ("GIT_CONFIG_COUNT", "1"),
             ("LC_ALL", "de_DE.UTF-8"),
             ("HOME", "/home/me"),
-            ("MEMEGIT_ASKPASS_SOCK", "/elsewhere"),
-            ("MEMEGIT_ASKPASS_TOKEN", "inherited"),
+            ("PERSEUS_ASKPASS_SOCK", "/elsewhere"),
+            ("PERSEUS_ASKPASS_TOKEN", "inherited"),
             ("GIT_CONFIG", "/elsewhere/config"),
             ("GIT_TRACE", "1"),
             ("GIT_TRACE_PACKET", "1"),
@@ -2680,14 +2680,14 @@ mod tests {
     fn the_first_fragment_of_a_kept_tail_is_dropped() {
         assert_eq!(
             without_subjects(
-                "Auto-merging a\n\n[memegit: 12 bytes of Git's output were cut here]\nAuto-merging zqjv\nAuto-merging b\n"
+                "Auto-merging a\n\n[GitPerseus: 12 bytes of Git's output were cut here]\nAuto-merging zqjv\nAuto-merging b\n"
             ),
-            "Auto-merging a\n\n[memegit: 12 bytes of Git's output were cut here]\nAuto-merging b\n"
+            "Auto-merging a\n\n[GitPerseus: 12 bytes of Git's output were cut here]\nAuto-merging b\n"
         );
         // With nothing after the note, nothing is left to drop.
         assert_eq!(
-            without_subjects("x\n[memegit: 3 bytes of Git's output were cut here]\n"),
-            format!("{HIDDEN_LINE}\n[memegit: 3 bytes of Git's output were cut here]\n")
+            without_subjects("x\n[GitPerseus: 3 bytes of Git's output were cut here]\n"),
+            format!("{HIDDEN_LINE}\n[GitPerseus: 3 bytes of Git's output were cut here]\n")
         );
     }
 
@@ -2732,7 +2732,9 @@ mod tests {
             format!("hint:     pick 1ed56b0 {s}\nhint: {s}\n"),
             format!("Rebasing (2/5)\r{s}\n"),
             format!("Rebasing (2/5)\r\x1b[K{s}\n"),
-            format!("x\n[memegit: 9 bytes of Git's output were cut here]\n{s}\nAuto-merging f\n"),
+            format!(
+                "x\n[GitPerseus: 9 bytes of Git's output were cut here]\n{s}\nAuto-merging f\n"
+            ),
         ]
     }
 
@@ -2909,7 +2911,7 @@ mod tests {
             None,
         );
         let mut cmd = GitCmd::new(["fetch", "origin"]);
-        let sentence = "memegit's empty hooks folder is not empty: C:\\x\\hooks";
+        let sentence = "GitPerseus's empty hooks folder is not empty: C:\\x\\hooks";
         cmd.refusal = Some(sentence.to_string());
         let context = PromptContext {
             op_id: None,
@@ -3036,7 +3038,7 @@ mod tests {
         big.push(b"fatal: x\n");
         let text = big.into_string();
         let cut = 5 * 1024 * 1024;
-        let note = format!("\n[memegit: {cut} bytes of Git's output were cut here]\n");
+        let note = format!("\n[GitPerseus: {cut} bytes of Git's output were cut here]\n");
         assert_eq!(text.matches("were cut here").count(), 1);
         assert!(text.starts_with(&String::from_utf8(line(b'h')).unwrap()));
         assert!(text[STDERR_HEAD_BYTES..].starts_with(&note));
@@ -3067,7 +3069,7 @@ mod tests {
         for part in ["me:", "hunter", "unter2", "secret", "registered", "b11"] {
             assert!(!shown.contains(part), "{part} reached the text");
         }
-        assert!(shown.starts_with("first line\n\n[memegit: "));
+        assert!(shown.starts_with("first line\n\n[GitPerseus: "));
         assert!(shown.ends_with("\nfatal: x\n"));
         assert_eq!(shown.matches("were cut here").count(), 1);
     }
@@ -3083,8 +3085,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_identity_survives_the_shell_and_ssh_with_a_space_in_its_path() {
-        let key =
-            Path::new("/Users/me/Library/Application Support/com.memegit.app/ssh/memegit_ed25519");
+        let key = Path::new(
+            "/Users/me/Library/Application Support/com.gitperseus.app/ssh/perseus_ed25519",
+        );
         let identity = identity_option(key).unwrap();
         for batch in [false, true] {
             let command = ssh_command_value(batch, Some(&identity));
@@ -3147,7 +3150,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_windows_key_path_is_offered_with_forward_slashes() {
-        let text = "C:/Users/a b/AppData/Local/com.memegit.app/ssh/memegit_ed25519";
+        let text = "C:/Users/a b/AppData/Local/com.gitperseus.app/ssh/perseus_ed25519";
         assert!(crate::platform::windows_identity_path_allowed(text));
         let command = ssh_command_value(true, Some(&identity_word(text)));
         let out = std::process::Command::new("/bin/sh")

@@ -1,7 +1,7 @@
 # Fixtures
 
 The fixtures are the benchmark repositories the speed gates measure against. The tool that writes
-them is `memegit-fixtures` (`crates/fixtures/src/main.rs`): "A build tool, not part of the shipped
+them is `perseus-fixtures` (`crates/fixtures/src/main.rs`): "A build tool, not part of the shipped
 app."
 
 ## Making them
@@ -13,7 +13,7 @@ npm run fixtures
 `package.json` defines it as:
 
 ```sh
-cargo build --release -p memegit-fixtures && target/release/memegit-fixtures history target/fixtures/history && target/release/memegit-fixtures tree target/fixtures/tree
+cargo build --release -p perseus-fixtures && target/release/perseus-fixtures history target/fixtures/history && target/release/perseus-fixtures tree target/fixtures/tree
 ```
 
 So the fixtures are written to `target/fixtures/history` and `target/fixtures/tree`. `target/` is
@@ -22,11 +22,11 @@ in `.gitignore`.
 The tool's command line, as its usage text gives it, with each option's default:
 
 ```text
-memegit-fixtures history <dir> [--commits 100000] [--merge-ratio 0.2] [--max-live 30] [--refs 2000] [--seed 1]
-memegit-fixtures tree <dir> [--files 50000] [--depth 6] [--modified 200] [--seed 1]
+perseus-fixtures history <dir> [--commits 100000] [--merge-ratio 0.2] [--max-live 30] [--refs 2000] [--seed 1]
+perseus-fixtures tree <dir> [--files 50000] [--depth 6] [--modified 200] [--seed 1]
 ```
 
-These are errors, printed after `memegit-fixtures: `, with exit status 1: a kind other than
+These are errors, printed after `perseus-fixtures: `, with exit status 1: a kind other than
 `history` or `tree` or a missing `<dir>` (the usage text), an unknown option, an option given twice,
 an option with no value, a value that does not parse (`--<name>: invalid value …`), and a value
 out of range.
@@ -68,7 +68,7 @@ With the defaults it holds:
   `txt`.
 - Each file holds its path and eight fixed lines.
 - After the checkout, 200 files (`--modified`, at most `--files`) are changed on disk: the line
-  "modified by memegit-fixtures" is appended. They are not staged.
+  "modified by perseus-fixtures" is appended. They are not staged.
 
 What it is for: the status bench (on the shared fixture, read only), the undo bench and
 `scripts/measure-stage.sh` (each on a private copy, for the writes), the diff bench's unstaged

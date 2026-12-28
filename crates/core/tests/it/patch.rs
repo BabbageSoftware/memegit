@@ -1,9 +1,9 @@
 //! `write::patch::build`: the patch text for chosen lines, and every selection it refuses.
 
-use memegit_core::ErrorKind;
-use memegit_core::read::commits::ChangeKind;
-use memegit_core::read::diff::{DiffBody, DiffLine, FileDiff, Hunk, LineKind};
-use memegit_core::write::patch::{self, LineSelection};
+use perseus_core::ErrorKind;
+use perseus_core::read::commits::ChangeKind;
+use perseus_core::read::diff::{DiffBody, DiffLine, FileDiff, Hunk, LineKind};
+use perseus_core::write::patch::{self, LineSelection};
 
 fn line(kind: LineKind, old_no: Option<u32>, new_no: Option<u32>, text: &str) -> DiffLine {
     DiffLine {

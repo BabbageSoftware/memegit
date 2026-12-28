@@ -11,7 +11,7 @@
 //!   again and a fetch is overdue, one runs at once.
 //! - A fetch still running when its tab stops being the active tab, or when the window is
 //!   hidden, is stopped; that is no failure. The core stops one that runs past its limit
-//!   ([`memegit_core::write::background_fetch::LIMIT`]), which is a failure.
+//!   ([`perseus_core::write::background_fetch::LIMIT`]), which is a failure.
 //! - A fetch by hand (Fetch, Fetch all, Pull, Push) restarts the interval
 //!   ([`AutoFetch::by_hand`]); one that succeeded (a push that reached the remote too)
 //!   ends a failure streak. So does every background fetch, whatever its end; one
@@ -32,7 +32,7 @@
 //! - A tab closed or gone while its fetch runs has the fetch cancelled, and nothing is
 //!   reported for it.
 //!
-//! The fetch itself is [`RepoWriter::background_fetch`](memegit_core::write::RepoWriter):
+//! The fetch itself is [`RepoWriter::background_fetch`](perseus_core::write::RepoWriter):
 //! no step, no prompt, and it gives way to any write. The app passes it no progress
 //! callback, so it sends no `OpProgress`; what reaches the interface is
 //! `FetchStatusChanged`, `AutoFetchFailed`, the operation log lines the fetch writes
@@ -45,9 +45,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
-use memegit_core::CoreError;
-use memegit_core::write::CancelToken;
-use memegit_core::write::background_fetch::BackgroundFetch;
+use perseus_core::CoreError;
+use perseus_core::write::CancelToken;
+use perseus_core::write::background_fetch::BackgroundFetch;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
@@ -487,7 +487,7 @@ pub fn by_hand(app: &AppHandle, id: RepoId, by_hand: ByHand) {
     if let Some(status) = timer.by_hand(id, by_hand)
         && let Err(e) = FetchStatusChanged::after_hand(id, status).emit(app)
     {
-        eprintln!("memegit: could not send FetchStatusChanged: {e}");
+        eprintln!("perseus: could not send FetchStatusChanged: {e}");
     }
 }
 
@@ -495,7 +495,7 @@ pub fn by_hand(app: &AppHandle, id: RepoId, by_hand: ByHand) {
 /// nothing can run, now or in 10 s: it counts as a repository with nothing to fetch, which
 /// waits the whole interval, not as a fetch stopped part-way, which is tried again soon.
 fn fetch_with(
-    writer: Option<Arc<memegit_core::write::RepoWriter>>,
+    writer: Option<Arc<perseus_core::write::RepoWriter>>,
     replaces: Option<u64>,
     cancel: CancelToken,
 ) -> FetchFuture {
@@ -567,13 +567,13 @@ impl Host for AppHost {
     fn changed(&self, id: RepoId) {
         let state = self.0.try_state::<AppState>();
         report_fetch_change(state.as_deref(), id, || {
-            crate::events::repo_changed(&self.0, id, vec![memegit_core::watch::ChangeScope::Refs]);
+            crate::events::repo_changed(&self.0, id, vec![perseus_core::watch::ChangeScope::Refs]);
         });
     }
 
     fn status(&self, id: RepoId, status: FetchStatus) {
         if let Err(e) = FetchStatusChanged::after_auto(id, status).emit(&self.0) {
-            eprintln!("memegit: could not send FetchStatusChanged: {e}");
+            eprintln!("perseus: could not send FetchStatusChanged: {e}");
         }
     }
 
@@ -603,7 +603,7 @@ impl Host for AppHost {
             ..error
         };
         if let Err(e) = (AutoFetchFailed { id, error }).emit(&self.0) {
-            eprintln!("memegit: could not send AutoFetchFailed: {e}");
+            eprintln!("perseus: could not send AutoFetchFailed: {e}");
         }
     }
 }
@@ -617,7 +617,7 @@ fn failed_message(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memegit_core::ErrorKind;
+    use perseus_core::ErrorKind;
     use std::collections::{HashSet, VecDeque};
 
     /// A repository name with a line feed and U+202E crosses to the interface in one line,
@@ -936,13 +936,13 @@ mod tests {
         let Script::Ends(BackgroundFetch::Failed(mut error)) = failure(entry) else {
             unreachable!()
         };
-        error.access = Some(vec![memegit_core::github::access::AccessNote {
+        error.access = Some(vec![perseus_core::github::access::AccessNote {
             tab: 1,
             remote: "origin".into(),
             owner: "acme".into(),
             name: "app".into(),
             login: None,
-            finding: memegit_core::github::access::Finding::OrgNotApproved,
+            finding: perseus_core::github::access::Finding::OrgNotApproved,
         }]);
         Script::Ends(BackgroundFetch::Failed(error))
     }
@@ -1231,7 +1231,7 @@ mod tests {
         };
         git(&["init", "-q"]);
         git(&["commit", "-q", "--allow-empty", "-m", "one"]);
-        let state = AppState::new(base.join("config"), memegit_core::platform::locate_git());
+        let state = AppState::new(base.join("config"), perseus_core::platform::locate_git());
         let id = state.open(&root).unwrap().id;
         let refreshes = Arc::new(AtomicUsize::new(0));
         let count = || {
@@ -1254,8 +1254,8 @@ mod tests {
         let seen = refreshes.clone();
         state.set_watcher(move |_, repo| {
             let seen = seen.clone();
-            memegit_core::watch::watch(repo, move |scopes| {
-                if scopes.contains(&memegit_core::watch::ChangeScope::Refs) {
+            perseus_core::watch::watch(repo, move |scopes| {
+                if scopes.contains(&perseus_core::watch::ChangeScope::Refs) {
                     seen.fetch_add(1, Ordering::SeqCst);
                 }
             })

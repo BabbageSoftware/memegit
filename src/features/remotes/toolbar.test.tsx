@@ -75,7 +75,7 @@ function show(refs: Refs_Serialize | null, head: HeadState | null = { Branch: "m
   const r = render(
     <>
       <Steps />
-      <Toolbar bench={bench(refs)} refs={refs} name="memegit" head={head} />
+      <Toolbar bench={bench(refs)} refs={refs} name="perseus" head={head} />
     </>,
   );
   return { ...r, toolbar: screen.getByRole("toolbar", { name: "Repository" }) };
@@ -87,7 +87,7 @@ const button = (toolbar: HTMLElement, text: string) =>
 const settle = () => act(async () => new Promise((r) => setTimeout(r, 0)));
 
 let release = () => {};
-async function hold(label = "Pushing memegit") {
+async function hold(label = "Pushing perseus") {
   const held = new Promise<void>((r) => (release = r));
   runWrite(1, label, () => held);
   await settle();
@@ -107,7 +107,7 @@ afterEach(async () => {
 
 test("the toolbar holds the repository's name as the page's h1 and the head line as its p, inside a header", () => {
   const { toolbar, container } = show(REFS);
-  expect(within(toolbar).getByRole("heading", { level: 1 }).textContent).toBe("memegit");
+  expect(within(toolbar).getByRole("heading", { level: 1 }).textContent).toBe("perseus");
   expect(container.querySelector("header p")!.textContent).toBe("main");
   expect(within(toolbar).getByText("repository")).toBeTruthy();
   expect(within(toolbar).getByText("branch")).toBeTruthy();
@@ -171,7 +171,7 @@ test("Undo opens the undo dialog's request", async () => {
 });
 
 test("Undo asks the core for nothing of its own: with nobody following the steps it shows Undo… and reads nothing", async () => {
-  render(<Toolbar bench={bench(REFS)} refs={REFS} name="memegit" head={{ Branch: "main" }} />);
+  render(<Toolbar bench={bench(REFS)} refs={REFS} name="perseus" head={{ Branch: "main" }} />);
   await settle();
   const undo = button(screen.getByRole("toolbar"), "Undo");
   expect(undo.disabled).toBe(false);
@@ -185,7 +185,7 @@ test("before the references arrive the head line shows the tab's own head", () =
   rerender(
     <>
       <Steps />
-      <Toolbar bench={bench(REFS)} refs={REFS} name="memegit" head={{ Unborn: "trunk" }} />
+      <Toolbar bench={bench(REFS)} refs={REFS} name="perseus" head={{ Unborn: "trunk" }} />
     </>,
   );
   expect(container.querySelector("header p")!.textContent).toBe("main");
@@ -210,7 +210,7 @@ test("every button but Terminal and the profile button waits while a write runs"
   expect(toolbar.querySelectorAll("button")).toHaveLength(11);
   for (const b of toolbar.querySelectorAll("button")) {
     if (b.textContent === "Terminal" || b.textContent === "Sign in") continue;
-    expect([b.textContent, b.disabled, b.title]).toEqual([b.textContent, true, "Wait for “Pushing memegit” to finish"]);
+    expect([b.textContent, b.disabled, b.title]).toEqual([b.textContent, true, "Wait for “Pushing perseus” to finish"]);
   }
 });
 

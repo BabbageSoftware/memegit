@@ -273,7 +273,7 @@ step redeems in its write turn (`UndoStore::redeem`; see
 ### 8. The tests at each layer
 
 - Core write, on a `TestRepo` and its `writer()` (`crates/core/tests/common/mod.rs`); run them with
-  `cargo test -p memegit-core --test it index_ops::`: `stage_then_unstage_round_trips_status`,
+  `cargo test -p perseus-core --test it index_ops::`: `stage_then_unstage_round_trips_status`,
   `stage_of_an_untracked_folder_entry_stages_what_is_inside` and
   `staging_a_file_named_dash_dash_force_and_one_with_quotes` (`crates/core/tests/it/index_ops.rs`).
 - Undo: `undo_of_stage_unstage_and_lines_puts_the_staging_area_back` and
@@ -305,7 +305,7 @@ For any new command:
 - [ ] A failing test first, in the layer where the behaviour lives
   ([conventions.md](conventions.md)).
 - [ ] The core function: a read in `crates/core/src/read/`, or a write as a `RepoWriter` method in
-  `crates/core/src/write/`. It returns `memegit_core::Result<T>`; each failure is a `CoreError`
+  `crates/core/src/write/`. It returns `perseus_core::Result<T>`; each failure is a `CoreError`
   with the app's own sentence and the fitting `ErrorKind`.
 - [ ] Each value from the interface is checked before anything acts on it
   ([../architecture/security.md](../architecture/security.md), "Input from the interface"):

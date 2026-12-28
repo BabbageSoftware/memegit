@@ -1,7 +1,7 @@
 //! The search of the whole history (`search_history`) on a fixture history, by default
 //! `target/fixtures/history`; another repository can be named as the first argument.
 //!
-//! `cargo bench -p memegit-core --bench history_search [-- <repository>]` prints, as the
+//! `cargo bench -p perseus-core --bench history_search [-- <repository>]` prints, as the
 //! median of 5 runs on one warm process, for a text that matches nothing (the whole
 //! history walked), a text in many messages, an author's name, and the oldest commit's id
 //! prefix: the time to the first match (a page of one), the time to a full page of 500,
@@ -12,11 +12,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use memegit_core::Repo;
-use memegit_core::graph::{
+use perseus_core::Repo;
+use perseus_core::graph::{
     GraphScope, HISTORY_PAGE, HistoryPage, HistoryQuery, history_position, search_history,
 };
-use memegit_core::write::CancelToken;
+use perseus_core::write::CancelToken;
 
 /// Runs per measurement; the median is printed.
 const SAMPLES: usize = 5;

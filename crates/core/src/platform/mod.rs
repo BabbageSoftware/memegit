@@ -57,11 +57,11 @@ mod windows_rules;
 #[path = "windows/crash_line.rs"]
 mod windows_crash_line;
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-compile_error!("memegit builds for macOS, Linux and Windows only.");
+compile_error!("GitPerseus builds for macOS, Linux and Windows only.");
 
 pub mod github;
 
-/// The `git` executable memegit runs, and its version.
+/// The `git` executable GitPerseus runs, and its version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitLocation {
     /// The executable's path, as found on `PATH` or in an install location.
@@ -70,7 +70,7 @@ pub struct GitLocation {
     pub version: (u32, u32, u32),
 }
 
-/// The oldest Git memegit supports.
+/// The oldest Git GitPerseus supports.
 pub const MIN_GIT: (u32, u32, u32) = (2, 35, 0);
 
 /// Finds the first `git` at least [`MIN_GIT`], searching `PATH` and then the usual
@@ -98,7 +98,9 @@ pub fn locate_git() -> Result<GitLocation> {
             let (a, b, c) = old.version;
             Err(CoreError {
                 kind: ErrorKind::GitTooOld,
-                message: format!("memegit needs Git {major}.{minor} or newer; found {a}.{b}.{c}."),
+                message: format!(
+                    "GitPerseus needs Git {major}.{minor} or newer; found {a}.{b}.{c}."
+                ),
                 detail: Some(old.path.display().to_string()),
                 log_entry: None,
                 access: None,
@@ -106,7 +108,7 @@ pub fn locate_git() -> Result<GitLocation> {
         }
         None => Err(CoreError::new(
             ErrorKind::GitMissing,
-            format!("Git was not found. memegit needs Git {major}.{minor} or newer."),
+            format!("Git was not found. GitPerseus needs Git {major}.{minor} or newer."),
         )),
     }
 }
@@ -161,9 +163,9 @@ pub fn process_alive(pid: u32) -> bool {
 }
 
 /// The app's local data folder as Tauri's `app_local_data_dir()` resolves it for the
-/// identifier `com.memegit.app`, found without Tauri (the crash log needs it before Tauri
-/// starts): `~/Library/Application Support/com.memegit.app` on macOS,
-/// `%LOCALAPPDATA%\com.memegit.app` on Windows. `None` when the home folder (macOS) or
+/// identifier `com.gitperseus.app`, found without Tauri (the crash log needs it before Tauri
+/// starts): `~/Library/Application Support/com.gitperseus.app` on macOS,
+/// `%LOCALAPPDATA%\com.gitperseus.app` on Windows. `None` when the home folder (macOS) or
 /// `LOCALAPPDATA` (Windows) is not known. It may not exist yet.
 pub fn app_local_data_dir() -> Option<PathBuf> {
     os::app_local_dir()
@@ -255,7 +257,7 @@ fn probe_shell(shell: &Path, timeout: Duration) -> ShellProbe {
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let marker = format!("_memegit_env_{}_{nanos}_", std::process::id());
+    let marker = format!("_perseus_env_{}_{nanos}_", std::process::id());
     let script = format!("printf '%s' {marker}; command env -0; printf '%s' {marker}");
     let mut child = match os::spawn_login_shell(shell, &script) {
         Ok(child) => child,
@@ -529,7 +531,7 @@ fn end_shell(
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let ender = group.clone();
     let started = std::thread::Builder::new()
-        .name("memegit-shell-end".into())
+        .name("perseus-shell-end".into())
         .spawn(move || {
             let end = wait_then_end(&ender, grace);
             ender.unregister();
@@ -1201,7 +1203,7 @@ pub const CAT_PROGRAM: &str = os::CAT_PROGRAM;
 /// The program that picks a line out of a file, by its full path as Git's shell sees it.
 pub const SED_PROGRAM: &str = os::SED_PROGRAM;
 
-/// The system memegit runs on: `"macos"`, `"linux"` or `"windows"`.
+/// The system GitPerseus runs on: `"macos"`, `"linux"` or `"windows"`.
 pub const OS_NAME: &str = os::OS_NAME;
 
 /// The null device as a path Git accepts: `/dev/null` on Unix (`NUL` on Windows).
@@ -1278,7 +1280,7 @@ pub fn stat_fields(meta: &std::fs::Metadata) -> StatFields {
     os::stat_fields(meta)
 }
 
-/// The text of `path` as it may go into the one shell line memegit writes (the SSH command's
+/// The text of `path` as it may go into the one shell line GitPerseus writes (the SSH command's
 /// key path); `None` when it cannot be written as text, and then no identity option is
 /// given. The caller still refuses quotes and the characters ssh expands.
 pub fn shell_word_path(path: &Path) -> Option<String> {
@@ -1293,7 +1295,7 @@ pub fn prompt_parent_dir() -> PathBuf {
 
 /// The prompt endpoint named `name` for the private folder `dir`: the socket's path on Unix
 /// (Windows: a pipe name with 128 random bits). It travels to the helper in
-/// `MEMEGIT_ASKPASS_SOCK`.
+/// `PERSEUS_ASKPASS_SOCK`.
 pub fn prompt_endpoint(dir: &Path, name: &str) -> PathBuf {
     os::prompt_endpoint(dir, name)
 }
@@ -1306,7 +1308,7 @@ pub fn process_env() -> HashMap<String, String> {
 
 /// The program `name` in the folder `dir`, when one is there that this system would run
 /// (Unix: an executable file of that name; Windows also tries `PATHEXT`). Only says whether
-/// it exists: Git, not memegit, runs it.
+/// it exists: Git, not GitPerseus, runs it.
 pub fn program_in(dir: &Path, name: &str) -> Option<PathBuf> {
     os::program_in(dir, name)
 }
@@ -1353,7 +1355,7 @@ pub fn compares_executable_bit(file_mode: bool) -> bool {
 /// Whether the working file at `path` counts as executable for Git's stat check and the
 /// undo's records: its mode's executable bits on Unix; never on Windows, where a file has
 /// no such bit and Git for Windows reports none (not [`is_executable`], which says whether
-/// memegit may run a program).
+/// GitPerseus may run a program).
 pub fn working_file_executable(path: &Path) -> bool {
     os::working_file_executable(path)
 }
@@ -1362,7 +1364,7 @@ pub fn working_file_executable(path: &Path) -> bool {
 /// on Unix; on Windows when `core.symlinks` is not true (Git for Windows' default).
 pub const LINKS_MAY_BE_FILES: bool = os::LINKS_MAY_BE_FILES;
 
-/// Whether the system may refuse memegit a link it makes: never on Unix; on Windows
+/// Whether the system may refuse GitPerseus a link it makes: never on Unix; on Windows
 /// without Developer Mode or elevation.
 pub const MAKING_LINKS_MAY_BE_REFUSED: bool = os::MAKING_LINKS_MAY_BE_REFUSED;
 
@@ -1404,7 +1406,7 @@ pub fn canonical_starts_with(path: &Path, prefix: &Path) -> bool {
 
 /// Whether `a` and `b` are the same path with case counting past the drive or share:
 /// `==` on Unix (as [`same_path`] there); on Windows [`canonical_starts_with`] both ways.
-/// For a rule that accepts a path only when it is one memegit was given (a picker's
+/// For a rule that accepts a path only when it is one GitPerseus was given (a picker's
 /// folder): stricter than [`same_path`], which ignores case on Windows.
 pub fn canonical_same(a: &Path, b: &Path) -> bool {
     os::canonical_same(a, b)
@@ -1481,14 +1483,14 @@ pub const REFUSES_WITHOUT_HOOKS_PATH: bool = os::REFUSES_WITHOUT_HOOKS_PATH;
 
 /// The error the system's [`no_hooks_path`] gives when its empty hooks folder `folder`
 /// holds something: kind `DirectoryNotEmpty`, its text the sentence the person sees
-/// (`memegit's empty hooks folder is not empty: <folder>`). For Windows' `no_hooks_path`
+/// (`GitPerseus's empty hooks folder is not empty: <folder>`). For Windows' `no_hooks_path`
 /// (stream W-A), which may build its own error instead, so it is allowed to go unused.
 #[allow(dead_code)]
 pub(crate) fn hooks_folder_not_empty(folder: &Path) -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::DirectoryNotEmpty,
         format!(
-            "memegit's empty hooks folder is not empty: {}",
+            "GitPerseus's empty hooks folder is not empty: {}",
             folder.display()
         ),
     )
@@ -2093,8 +2095,8 @@ mod shell_probe_tests {
 
     /// Set to a stand-in's folder when this test binary is run again as
     /// [`exit_helper`], with `MODE` saying when it exits.
-    const HELPER_DIR: &str = "MEMEGIT_TEST_SHELL_EXIT_DIR";
-    const HELPER_MODE: &str = "MEMEGIT_TEST_SHELL_EXIT_MODE";
+    const HELPER_DIR: &str = "PERSEUS_TEST_SHELL_EXIT_DIR";
+    const HELPER_MODE: &str = "PERSEUS_TEST_SHELL_EXIT_MODE";
 
     /// Not a test: run by [`exits_while`] in a process of its own, which exits while
     /// a probe is pending (`pending`) or in its grace period (`grace`).
@@ -2283,7 +2285,7 @@ mod seam_tests {
     #[test]
     #[cfg(unix)]
     fn the_prompt_endpoint_is_the_socket_in_the_folder() {
-        let dir = Path::new("/private/tmp/memegit-abc");
+        let dir = Path::new("/private/tmp/perseus-abc");
         assert_eq!(
             super::prompt_endpoint(dir, "askpass.sock"),
             dir.join("askpass.sock")
@@ -2458,7 +2460,7 @@ mod repository_rule_tests {
     #[test]
     fn the_windows_key_path_rule() {
         for good in [
-            "C:/Users/a/AppData/Local/com.memegit.app/ssh/memegit_ed25519",
+            "C:/Users/a/AppData/Local/com.gitperseus.app/ssh/perseus_ed25519",
             "d:/a b/k",
         ] {
             assert!(super::windows_identity_path_allowed(good), "{good}");
@@ -2735,11 +2737,11 @@ mod repository_rule_tests {
 
     #[test]
     fn the_hooks_folder_sentence_names_the_folder() {
-        let e = super::hooks_folder_not_empty(Path::new("/x/memegit/no-hooks"));
+        let e = super::hooks_folder_not_empty(Path::new("/x/perseus/no-hooks"));
         assert_eq!(e.kind(), std::io::ErrorKind::DirectoryNotEmpty);
         assert_eq!(
             e.to_string(),
-            "memegit's empty hooks folder is not empty: /x/memegit/no-hooks"
+            "GitPerseus's empty hooks folder is not empty: /x/perseus/no-hooks"
         );
     }
 }

@@ -314,12 +314,12 @@ test("the fallback-environment notice appears when the shell environment lookup 
 test("the missing-helper notice appears when Git cannot ask for passwords in this run, once", async () => {
   vi.resetModules();
   const notice = await import("./Notice");
-  commands.promptHelperMissing.mockResolvedValue("memegit-askpass was not found beside memegit.\u202E");
+  commands.promptHelperMissing.mockResolvedValue("perseus-askpass was not found beside GitPerseus.\u202E");
   render(<notice.Notices />);
   await act(async () => notice.checkStartupNotices());
   const status = screen.getByRole("status");
   expect(status.textContent).toContain("Git cannot ask you for a password or passphrase in this run");
-  expect(status.textContent).toContain("memegit-askpass was not found beside memegit.[U+202E]");
+  expect(status.textContent).toContain("perseus-askpass was not found beside GitPerseus.[U+202E]");
   await act(async () => notice.checkStartupNotices());
   expect(commands.promptHelperMissing).toHaveBeenCalledTimes(1);
   expect(screen.getAllByRole("status")).toHaveLength(1);
@@ -456,7 +456,7 @@ test("rows show title, time, duration and state as text; the target has an Undo 
   expect(within(waiting).queryByRole("button", { name: /Undo/ })).toBeNull();
   expect(within(waiting).getByText("undo the step above first").className).toContain("text-fg-muted");
 
-  const cannot = within(stepRow("Stage file-1")).getByText("cannot be undone: memegit could not keep a copy");
+  const cannot = within(stepRow("Stage file-1")).getByText("cannot be undone: GitPerseus could not keep a copy");
   expect(cannot.className).toContain("text-danger");
   // The rows are newest first.
   const titles = [...screen.getByRole("list", { name: "Operation log" }).querySelectorAll("[data-title]")].map((t) => t.textContent);

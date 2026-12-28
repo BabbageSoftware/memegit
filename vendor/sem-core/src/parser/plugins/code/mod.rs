@@ -93,7 +93,7 @@ pub fn parse_tree(
     parse_tree_incremental(config, content, None)
 }
 
-// memegit: a parse its caller can stop, for a caller with a deadline and a cancel of
+// perseus: a parse its caller can stop, for a caller with a deadline and a cancel of
 // its own. See vendor/README.md, change six.
 /// [`parse_tree`], asking `stop` as the parse goes (tree-sitter's progress callback,
 /// with the same read as `tree_sitter::Parser::parse`): `None` once `stop` says yes,

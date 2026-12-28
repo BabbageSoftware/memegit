@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    memegit's Windows bench: reports the prerequisites, then checks, lints, tests and builds
+    GitPerseus's Windows bench: reports the prerequisites, then checks, lints, tests and builds
     the workspace one step at a time, and writes everything to one log file.
 
 .DESCRIPTION
@@ -18,19 +18,19 @@
       prerequisites      Windows, Git, Rust, the MSVC linker, Node and npm, WebView2, disk,
                          long paths, line endings, the app icon. Reported, never fatal.
       npm-ci             npm ci (only when node_modules is missing, or with -Install)
-      check-askpass      cargo check --locked --keep-going -p memegit-askpass
-      check-core         cargo check --locked --keep-going -p memegit-core
-      check-app          cargo check --locked --keep-going -p memegit
+      check-askpass      cargo check --locked --keep-going -p perseus-askpass
+      check-core         cargo check --locked --keep-going -p perseus-core
+      check-app          cargo check --locked --keep-going -p perseus
       check-all-targets  cargo check --locked --keep-going --workspace --all-targets
       clippy             cargo clippy --locked --keep-going --workspace --all-targets -- -D warnings
       tsc                node node_modules\typescript\bin\tsc --noEmit
       vitest             node node_modules\vitest\vitest.mjs run
       vite-build         node node_modules\vite\bin\vite.js build
-      test-core          cargo test --locked --workspace --exclude memegit --no-fail-fast
-      test-app           cargo test --locked -p memegit --no-fail-fast
-      build-app          cargo build --locked -p memegit
+      test-core          cargo test --locked --workspace --exclude perseus --no-fail-fast
+      test-app           cargo test --locked -p perseus --no-fail-fast
+      build-app          cargo build --locked -p perseus
       bundle             node node_modules\@tauri-apps\cli\tauri.js build (only with -Bundle)
-                         then node scripts\check-windows-exe.mjs on the built memegit.exe
+                         then node scripts\check-windows-exe.mjs on the built perseus.exe
 
     The three last cargo steps print compiler messages in the short form: the check steps
     before them have already printed any error in full. The interface tools run through node
@@ -64,7 +64,7 @@
 
 .PARAMETER Bundle
     Also run tauri build, which builds the NSIS installer, print the installer's path, and
-    check the built memegit.exe's stack (scripts\check-windows-exe.mjs): a failure fails the
+    check the built perseus.exe's stack (scripts\check-windows-exe.mjs): a failure fails the
     bundle step.
 
 .PARAMETER Only
@@ -372,7 +372,7 @@ function Test-Prerequisites {
         if ($build -ge 17763) {
             Write-Prereq 'ok' 'Windows' $windows
         } else {
-            Write-Prereq 'TOO OLD' 'Windows' ($windows + '; memegit needs Windows 10 1809 (build 17763) or later')
+            Write-Prereq 'TOO OLD' 'Windows' ($windows + '; GitPerseus needs Windows 10 1809 (build 17763) or later')
         }
         $arch = $env:PROCESSOR_ARCHITECTURE
         $archDetail = $arch
@@ -383,7 +383,7 @@ function Test-Prerequisites {
         if ($arch -eq 'AMD64') {
             Write-Prereq 'ok' 'processor' $archDetail
         } else {
-            Write-Prereq 'WARN' 'processor' ($archDetail + '; memegit is built for x64 (AMD64) first')
+            Write-Prereq 'WARN' 'processor' ($archDetail + '; GitPerseus is built for x64 (AMD64) first')
         }
         Write-Prereq 'info' 'PowerShell' ([string]$PSVersionTable.PSVersion)
     }
@@ -751,7 +751,7 @@ function Invoke-Step {
             Write-Both ('    installer: ' + $installer.FullName)
             # The app's binary beside bundle\: its stack reserve and largest frames, as the
             # release workflow checks them (scripts\check-windows-exe.mjs).
-            $exe = Join-Path (Split-Path -Parent (Split-Path -Parent $nsisDir)) 'memegit.exe'
+            $exe = Join-Path (Split-Path -Parent (Split-Path -Parent $nsisDir)) 'perseus.exe'
             $checker = Join-Path $Root 'scripts\check-windows-exe.mjs'
             Write-Log ('bundle: node scripts\check-windows-exe.mjs ' + $exe)
             $exeCode = Invoke-Logged -Exe 'node' -Arguments @($checker, $exe)
@@ -780,15 +780,15 @@ $Steps = @(
     },
     @{
         Name = 'check-askpass'; Exe = 'cargo'; Needs = @('cargo')
-        Arguments = @('check', '--locked', '--keep-going', '-p', 'memegit-askpass')
+        Arguments = @('check', '--locked', '--keep-going', '-p', 'perseus-askpass')
     },
     @{
         Name = 'check-core'; Exe = 'cargo'; Needs = @('cargo')
-        Arguments = @('check', '--locked', '--keep-going', '-p', 'memegit-core')
+        Arguments = @('check', '--locked', '--keep-going', '-p', 'perseus-core')
     },
     @{
         Name = 'check-app'; Exe = 'cargo'; Needs = @('cargo')
-        Arguments = @('check', '--locked', '--keep-going', '-p', 'memegit')
+        Arguments = @('check', '--locked', '--keep-going', '-p', 'perseus')
     },
     @{
         Name = 'check-all-targets'; Exe = 'cargo'; Needs = @('cargo')
@@ -812,17 +812,17 @@ $Steps = @(
     },
     @{
         Name = 'test-core'; Exe = 'cargo'; Needs = @('cargo')
-        Arguments = @('test', '--locked', '--workspace', '--exclude', 'memegit', '--no-fail-fast', '--message-format', 'short')
+        Arguments = @('test', '--locked', '--workspace', '--exclude', 'perseus', '--no-fail-fast', '--message-format', 'short')
         When = { if ($SkipTests) { 'left out: -SkipTests' } }
     },
     @{
         Name = 'test-app'; Exe = 'cargo'; Needs = @('cargo')
-        Arguments = @('test', '--locked', '-p', 'memegit', '--no-fail-fast', '--message-format', 'short')
+        Arguments = @('test', '--locked', '-p', 'perseus', '--no-fail-fast', '--message-format', 'short')
         When = { if ($SkipTests) { 'left out: -SkipTests' } }
     },
     @{
         Name = 'build-app'; Exe = 'cargo'; Needs = @('cargo')
-        Arguments = @('build', '--locked', '-p', 'memegit', '--message-format', 'short')
+        Arguments = @('build', '--locked', '-p', 'perseus', '--message-format', 'short')
     },
     @{
         Name = 'bundle'; Exe = 'node'; Needs = @('cargo', 'node', 'npm', 'node_modules')
@@ -916,7 +916,7 @@ try {
     $env:RUST_BACKTRACE = '1'
     $env:RUSTUP_AUTO_INSTALL = '0'
 
-    Write-Both ('memegit Windows check, {0}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'))
+    Write-Both ('GitPerseus Windows check, {0}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'))
     Write-Both ('repository: {0}' -f $Root)
     Write-Both ('switches: -Install:{0} -SkipTests:{1} -Bundle:{2} -Only:{3}' -f $Install, $SkipTests, $Bundle, $Only)
     foreach ($n in $Overrides) {

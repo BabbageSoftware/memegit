@@ -588,7 +588,7 @@ export function Workspace({ repoId, name = "this repository", head = null, onErr
       <>
         <ToolbarShell name={name} head={headShown} />
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-8 text-sm text-fg-muted">
-          <p>memegit could not check whether this repository is still available.</p>
+          <p>GitPerseus could not check whether this repository is still available.</p>
           <button className="rounded border border-border px-3 py-1 text-fg hover:bg-surface" onClick={() => setGoneAsk((n) => n + 1)}>
             Retry
           </button>

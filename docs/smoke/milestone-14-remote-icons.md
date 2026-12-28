@@ -9,8 +9,8 @@ the step.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build`. Start
-  `target/release/bundle/macos/memegit.app` from Finder or the Dock, not from a terminal.
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build`. Start
+  `target/release/bundle/macos/GitPerseus.app` from Finder or the Dock, not from a terminal.
   Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
 - Three bare repositories and a clone, made in a terminal. `insteadOf` sends every fetch and
   push for the GitHub and GitLab addresses to the local folders, so nothing leaves the Mac:
@@ -31,7 +31,7 @@ You need:
 
 ## A pushed branch and an unpushed one
 
-1. [ ] Open `~/ri-smoke/work` in memegit. In the left panel, under REMOTE, the line `origin`
+1. [ ] Open `~/ri-smoke/work` in GitPerseus. In the left panel, under REMOTE, the line `origin`
    starts with GitHub's mark (the cat), in the panel's text colour; then `origin`, then
    `active`.
 2. [ ] Rest the pointer on the `origin` line: its tip is `git@github.com:me/app.git`, as
@@ -44,7 +44,7 @@ You need:
 6. [ ] Rest the pointer on the `main` pill for a moment: a card shows `main` with the mark
    and, under it, `On origin (github.com)`.
 7. [ ] Rest it on the `feature/login` row: no card shows (nothing is cut, nothing is pushed).
-8. [ ] Push `feature/login` from memegit (the toolbar's Push). When it is done, its pill
+8. [ ] Push `feature/login` from GitPerseus (the toolbar's Push). When it is done, its pill
    carries GitHub's mark; no restart, no click needed.
 9. [ ] Switch the theme (light and dark): in both, every mark takes its pill's text colour and
    reads clearly at the pill's size. No mark keeps a colour of its own.
@@ -59,7 +59,7 @@ You need:
     git remote add disk ~/ri-smoke/disk.git && git push -q disk fix/typo
     ```
 
-    In memegit, the REMOTE list shows `disk`, `lab` and `origin`: `lab` starts with GitLab's
+    In GitPerseus, the REMOTE list shows `disk`, `lab` and `origin`: `lab` starts with GitLab's
     mark (the fox), `disk` with the app's plain server glyph (two stacked boxes).
 11. [ ] The pill `fix/typo` ends with GitHub's mark, then the server glyph, then GitLab's: one
     icon per kind of server, `origin` (the active remote) first, then the panel's order.

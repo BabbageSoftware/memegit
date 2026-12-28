@@ -4,9 +4,9 @@
 //! saves at once stash once.
 
 use crate::common::TestRepo;
-use memegit_core::ErrorKind;
-use memegit_core::read::refs;
-use memegit_core::write::OpOutcome;
+use perseus_core::ErrorKind;
+use perseus_core::read::refs;
+use perseus_core::write::OpOutcome;
 
 fn base() -> TestRepo {
     let repo = TestRepo::new();

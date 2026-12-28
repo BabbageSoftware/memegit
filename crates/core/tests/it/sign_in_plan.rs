@@ -15,16 +15,16 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use crate::common::TestRepo;
-use memegit_core::github::Secret;
-use memegit_core::oplog::OpLog;
-use memegit_core::prompt::{
+use perseus_core::github::Secret;
+use perseus_core::oplog::OpLog;
+use perseus_core::prompt::{
     PromptAsker, PromptContext, PromptEvent, PromptHub, PromptOperation, SignInNotice,
 };
-use memegit_core::write::net::{
+use perseus_core::write::net::{
     NetPlan, NetRun, NetTarget, SIGN_IN_ENV_REMOVE, check_out_cloned, is_eligible_address, net_plan,
 };
-use memegit_core::write::runner::Prompts;
-use memegit_core::write::{CancelToken, EnvSource, GitCmd, GitRunner};
+use perseus_core::write::runner::Prompts;
+use perseus_core::write::{CancelToken, EnvSource, GitCmd, GitRunner};
 
 const TOKEN: &str = "gho_madeUpPlanToken0123456789";
 const GITHUB: &str = "https://github.com/o/r";
@@ -67,7 +67,7 @@ fn setup_with(extra: impl Fn(&TestRepo) -> Vec<(String, String)>) -> Setup {
     let mut env = repo.clean_env();
     env.extend(extra(&repo));
     let runner = GitRunner::new(
-        memegit_core::platform::locate_git().unwrap(),
+        perseus_core::platform::locate_git().unwrap(),
         EnvSource::fixed(env),
         oplog.clone(),
         None,
@@ -106,7 +106,7 @@ impl Setup {
     /// Runs a harmless `git config` read through the runner with `plan` applied, as a
     /// run of `prompts` in repository 7 would start.
     async fn run_with(&self, plan: NetPlan, prompts: Prompts, dir: &Path) {
-        let mut cmd = plan.apply(GitCmd::new(["config", "--get", "memegit.none"]));
+        let mut cmd = plan.apply(GitCmd::new(["config", "--get", "perseus.none"]));
         cmd.ok_codes = vec![0, 1];
         cmd.prompts = prompts;
         let context = PromptContext {
@@ -176,7 +176,7 @@ fn common_settings(address: &str) -> Vec<(String, String)> {
 /// The value of `core.hooksPath` under which no hook runs: `/dev/null` on Unix; on Windows
 /// an empty folder of the app's own.
 fn no_hooks() -> String {
-    memegit_core::platform::no_hooks_path()
+    perseus_core::platform::no_hooks_path()
         .unwrap()
         .display()
         .to_string()
@@ -257,7 +257,7 @@ async fn applied_the_settings_go_after_every_other_setting_and_the_mark_is_carri
     // `/dev/null` on Unix; on Windows an empty folder of the app's own.
     let hooks = format!(
         "core.hooksPath={}",
-        memegit_core::platform::no_hooks_path().unwrap().display()
+        perseus_core::platform::no_hooks_path().unwrap().display()
     );
     assert_eq!(
         fetch.args,
@@ -355,7 +355,7 @@ async fn not_connected_or_no_token_is_a_plain_plan_with_its_notice() {
     // A hub that was never given a source gives no token either.
     let bare = setup();
     let runner = GitRunner::new(
-        memegit_core::platform::locate_git().unwrap(),
+        perseus_core::platform::locate_git().unwrap(),
         env_of(&bare.repo),
         Arc::new(OpLog::new(|_| {})),
         None,
@@ -646,11 +646,11 @@ async fn a_repositorys_own_hooks_path_and_other_remotes_url_do_not_block() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_git_older_than_2_46_gets_a_plain_plan_and_no_notice() {
-    assert_eq!(memegit_core::write::net::MIN_SIGN_IN_GIT, (2, 46, 0));
+    assert_eq!(perseus_core::write::net::MIN_SIGN_IN_GIT, (2, 46, 0));
     let s = setup();
     for (version, eligible_plan) in [((2, 45, 9), false), ((2, 46, 0), true)] {
-        let real = memegit_core::platform::locate_git().unwrap();
-        let git = memegit_core::platform::GitLocation {
+        let real = perseus_core::platform::locate_git().unwrap();
+        let git = perseus_core::platform::GitLocation {
             path: real.path,
             version,
         };
@@ -798,7 +798,7 @@ async fn each_notice_is_raised_once_per_repository_before_a_foreground_run_only(
     // The run itself went on as before: its line is in the log, unchanged.
     let logged: Vec<String> = s.oplog.list().into_iter().map(|e| e.command).collect();
     assert!(
-        logged.iter().all(|c| c == "git config --get memegit.none"),
+        logged.iter().all(|c| c == "git config --get perseus.none"),
         "{logged:?}"
     );
     drop(s.hub);
@@ -933,7 +933,7 @@ async fn an_eligible_clone_is_the_clone_without_checkout_then_a_plain_checkout()
     source.git(&["branch", "other"]);
     let plan = net_plan(&s.runner, None, NetRun::Clone, NetTarget::Address(GITHUB)).await;
     assert!(plan.sign_in);
-    let parent = memegit_core::platform::canonical(s._dir.path()).unwrap();
+    let parent = perseus_core::platform::canonical(s._dir.path()).unwrap();
     let dest = parent.join("copy");
     let local = source.path().to_str().unwrap().to_string();
     let cmd = plan.apply(GitCmd::new([
@@ -975,7 +975,7 @@ async fn an_eligible_clone_is_the_clone_without_checkout_then_a_plain_checkout()
     // `/dev/null` on Unix; on Windows an empty folder of the app's own.
     let hooks = format!(
         "core.hooksPath={}",
-        memegit_core::platform::no_hooks_path().unwrap().display()
+        perseus_core::platform::no_hooks_path().unwrap().display()
     );
     assert!(logged[0].contains(&hooks));
     assert_eq!(logged[1], "git reset --hard --quiet");
@@ -985,7 +985,7 @@ async fn an_eligible_clone_is_the_clone_without_checkout_then_a_plain_checkout()
 async fn a_clone_of_an_empty_repository_has_nothing_to_check_out() {
     let s = setup();
     let empty = TestRepo::new_bare();
-    let parent = memegit_core::platform::canonical(s._dir.path()).unwrap();
+    let parent = perseus_core::platform::canonical(s._dir.path()).unwrap();
     let dest = parent.join("copy");
     let status = std::process::Command::new("git")
         .args([
@@ -1013,7 +1013,7 @@ async fn a_checkout_that_fails_says_the_repository_was_cloned_and_keeps_the_fold
     let source = TestRepo::new();
     source.write("a.txt", b"a\n");
     source.commit("base");
-    let parent = memegit_core::platform::canonical(s._dir.path()).unwrap();
+    let parent = perseus_core::platform::canonical(s._dir.path()).unwrap();
     let dest = parent.join("copy");
     let status = std::process::Command::new("git")
         .args([
@@ -1034,7 +1034,7 @@ async fn a_checkout_that_fails_says_the_repository_was_cloned_and_keeps_the_fold
     let err = check_out_cloned(&s.runner, &dest, clone_context(), &CancelToken::new())
         .await
         .unwrap_err();
-    assert_eq!(err.kind, memegit_core::ErrorKind::GitFailed);
+    assert_eq!(err.kind, perseus_core::ErrorKind::GitFailed);
     assert_eq!(
         err.message,
         format!(

@@ -1,4 +1,4 @@
-# Builds memegit for Windows and macOS when a version tag (v1.2.3) is pushed, signs the
+# Builds GitPerseus for Windows and macOS when a version tag (v1.2.3) is pushed, signs the
 # update packages, attests where each built file came from, and publishes a GitHub release
 # with the installers, the latest.json the app's updater reads (plugins.updater in
 # src-tauri/tauri.conf.json), SHA256SUMS, and the Scoop and winget manifests.
@@ -19,6 +19,16 @@ jobs:
   version:
     runs-on: ubuntu-latest
     steps:
+      # The README, install.sh, the Scoop and winget manifests and the release notes name
+      # this address (scripts/release-files.mjs `REPO`): a release made anywhere else would
+      # point people at files that are not there. scripts/release-workflow.test.ts runs it.
+      - name: The repository is BabbageSoftware/perseus
+        shell: bash
+        run: |
+          if [ "$GITHUB_REPOSITORY" != "BabbageSoftware/perseus" ]; then
+            echo "::error::Rename the repository to BabbageSoftware/perseus before releasing: the README, install commands and manifests name that address."
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - name: The tag names the version being built
         shell: bash
@@ -73,7 +83,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           tagName: ${{ github.ref_name }}
-          releaseName: memegit ${{ github.ref_name }}
+          releaseName: GitPerseus ${{ github.ref_name }}
           releaseBody: See the commits since the last release.
           releaseDraft: true
           prerelease: false
@@ -88,9 +98,9 @@ jobs:
       - name: Check the Windows exe's stack
         if: matrix.name == 'windows'
         shell: bash
-        run: node scripts/check-windows-exe.mjs target/release/memegit.exe
+        run: node scripts/check-windows-exe.mjs target/release/perseus.exe
       # A signed statement, kept by GitHub, that this workflow at this commit built these
-      # files: `gh attestation verify <file> -R BabbageSoftware/memegit` checks a download
+      # files: `gh attestation verify <file> -R BabbageSoftware/perseus` checks a download
       # against it. A failed attestation fails the job, so the release is never published
       # with a file that has none.
       - name: Attest the built files
@@ -137,10 +147,10 @@ jobs:
           out="$RUNNER_TEMP/out"
           gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
             "$out/SHA256SUMS" \
-            "$out/memegit.json" \
-            "$out/winget/BabbageSoftware.memegit.yaml" \
-            "$out/winget/BabbageSoftware.memegit.installer.yaml" \
-            "$out/winget/BabbageSoftware.memegit.locale.en-US.yaml"
+            "$out/perseus.json" \
+            "$out/winget/BabbageSoftware.GitPerseus.yaml" \
+            "$out/winget/BabbageSoftware.GitPerseus.installer.yaml" \
+            "$out/winget/BabbageSoftware.GitPerseus.locale.en-US.yaml"
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes-file "$out/release-notes.md"
       - name: Publish the release
         shell: bash

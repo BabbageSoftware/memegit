@@ -6,8 +6,8 @@
  * and it is committed, so a fresh clone builds with no generation step.
  *
  * Which packages:
- * - Rust: the packages reached from the app crate `memegit` and the helper
- *   `memegit-askpass` in `cargo metadata`'s resolve graph, one graph per target
+ * - Rust: the packages reached from the app crate `GitPerseus` and the helper
+ *   `perseus-askpass` in `cargo metadata`'s resolve graph, one graph per target
  *   (`--filter-platform aarch64-apple-darwin`, then `x86_64-apple-darwin`, then
  *   `x86_64-pc-windows-msvc`; the union of the three: one file for every system's
  *   bundle). An edge is followed when one of its `dep_kinds` is a normal dependency
@@ -75,7 +75,7 @@ export const OUTPUT = "src-tauri/resources/THIRD-PARTY-NOTICES.txt";
 export const MAX_FILE_BYTES = 1024 * 1024;
 
 /** The Rust crates whose binaries the bundle holds: the walk starts from them. */
-const RUST_ROOTS = ["memegit", "memegit-askpass"];
+const RUST_ROOTS = ["perseus", "perseus-askpass"];
 
 /** The targets the app is built for; the list is the union of their graphs. */
 const TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"];
@@ -438,17 +438,17 @@ export function render(list) {
   const rust = pkgs.filter((p) => p.ecosystem === "crate").length;
   const npm = pkgs.length - rust;
   const header = [
-    "memegit: third-party notices",
+    "GitPerseus: third-party notices",
     "",
-    "memegit itself is released under the MIT licence (see LICENSE, next to this file in the",
+    "GitPerseus itself is released under the MIT licence (see LICENSE, next to this file in the",
     "app bundle). This file lists the third-party packages whose code ships in the app, with",
     "each package's licence as its manifest declares it, where its source is, and every",
     "licence and notice file found in the package's folder (the rule is below). Where a",
     "package offers a choice of licences, every such text it ships is here.",
     "",
-    "How the list is made: scripts/third-party-notices.mjs in memegit's repository writes",
-    "it (`npm run notices`). Rust crates: those the app (memegit) and its helper",
-    "(memegit-askpass) reach through normal dependencies in cargo's resolve graph for",
+    "How the list is made: scripts/third-party-notices.mjs in GitPerseus's repository writes",
+    "it (`npm run notices`). Rust crates: those the app (perseus) and its helper",
+    "(perseus-askpass) reach through normal dependencies in cargo's resolve graph for",
     "aarch64-apple-darwin, x86_64-apple-darwin and x86_64-pc-windows-msvc (one file for",
     "every system's bundle), proc-macro crates and build-only and dev-only dependencies",
     "left out. That graph's features are those of the whole workspace, so the Rust list",
@@ -637,7 +637,7 @@ function rustEntries(root, cargo) {
       if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
         throw new CannotGenerate(`the path dependency ${label} is outside the repository`);
       }
-      sources.push(`${rel.split(sep).join("/")}/ in memegit's repository (a modified copy; see vendor/README.md there)`);
+      sources.push(`${rel.split(sep).join("/")}/ in GitPerseus's repository (a modified copy; see vendor/README.md there)`);
       if (p.repository) notes.push(`Upstream: ${p.repository}`);
     } else if (p.repository) {
       sources.push(p.repository);

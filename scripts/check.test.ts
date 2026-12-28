@@ -51,7 +51,7 @@ const alive = (pid: number) => {
 test.skipIf(onWindows)(
   "Ctrl-C stops every process the check started, grandchildren included, and no later step starts",
   async () => {
-    const dir = mkdtempSync(join(tmpdir(), "memegit-check-int-"));
+    const dir = mkdtempSync(join(tmpdir(), "perseus-check-int-"));
     const pidsOf = () =>
       ["web.pids", "rust.pids"].flatMap((f) =>
         existsSync(join(dir, f))

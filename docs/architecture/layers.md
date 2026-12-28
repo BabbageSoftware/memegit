@@ -1,6 +1,6 @@
 # Layers
 
-memegit is built in layers. A layer calls only the layers below it. The command layer reaches the
+GitPerseus is built in layers. A layer calls only the layers below it. The command layer reaches the
 interface only through events and channels, never by a call. This page
 says what each layer holds, what it may and may not do, what crosses between them, which threads
 run what, and how the app starts.
@@ -10,13 +10,13 @@ run what, and how the app starts.
 From the top:
 
 1. `src/`: the interface, React 19 and TypeScript in the window's webview.
-2. `src-tauri/src/`: the command layer, the Tauri 2 app crate `memegit`.
-3. `crates/core/`: the Git core, the library `memegit-core`.
+2. `src-tauri/src/`: the command layer, the Tauri 2 app crate `perseus`.
+3. `crates/core/`: the Git core, the library `perseus-core`.
 4. Git itself, run as a child process for every write a command asks for, and for the status of a
    repository that configures a filter driver.
 
-Beside them sit two programs: `crates/askpass/` (`memegit-askpass`, shipped inside the app) and
-`crates/fixtures/` (`memegit-fixtures`, a build tool, never shipped).
+Beside them sit two programs: `crates/askpass/` (`perseus-askpass`, shipped inside the app) and
+`crates/fixtures/` (`perseus-fixtures`, a build tool, never shipped).
 
 The Rust workspace is the root `Cargo.toml`, with members `src-tauri` and `crates/*`.
 
@@ -92,7 +92,7 @@ It may not:
 
 ### `crates/core/`: the Git core
 
-"memegit-core: all Git logic. No Tauri dependency." (`crates/core/src/lib.rs`). Its tests run
+"perseus-core: all Git logic. No Tauri dependency." (`crates/core/src/lib.rs`). Its tests run
 without a window.
 
 | Module | What |
@@ -150,11 +150,13 @@ The core writes these files in a repository itself:
 - an edited conflict file saved to the working tree, through a temporary file renamed over it
   (`write/conflict_ops.rs`);
 - the interactive rebase's files in the git directory (`write/rebase_interactive.rs`): its folder
-  `memegit-rebase` with the todo list and messages, moved to `rebase-merge/memegit` while the
-  rebase is stopped and removed otherwise, the message and stop record files there, and Git's own
+  `perseus-rebase` with the todo list and messages, moved to `rebase-merge/perseus` while the
+  rebase is stopped and removed otherwise (a rebase memegit 0.2.2 stopped is read from
+  `rebase-merge/memegit` while `rebase-merge/perseus` is absent, when it is a folder and not a link:
+  `kept_dir`), the message and stop record files there, and Git's own
   `rebase-merge/git-rebase-todo` rewritten and put back as it was;
 - when a step is recorded (`steps/files.rs`, `steps/record.rs`): index copies in
-  `<git dir>/memegit/undo`, one folder per running app, and the content of the files the step may
+  `<git dir>/perseus/undo`, one folder per running app, and the content of the files the step may
   change, saved as unreachable blobs in the object store;
 - when a step is undone (`steps/files.rs`; see [undo.md](undo.md)): working-tree files written back
   from those blobs (folders made and removed, files and links removed and written, the executable
@@ -191,10 +193,10 @@ machine that builds it.
 
 ### `crates/askpass/`: the prompt helper
 
-`memegit-askpass` is run by Git and SSH (as `GIT_ASKPASS` and `SSH_ASKPASS`) when they need a
+`perseus-askpass` is run by Git and SSH (as `GIT_ASKPASS` and `SSH_ASKPASS`) when they need a
 username, password or passphrase. It asks the running app over a private socket and prints the
 answer. It uses only the standard library and repeats the frame protocol of
-`memegit_core::prompt` (a 4-byte big-endian length, at most 64 KiB) instead of linking the core. On
+`perseus_core::prompt` (a 4-byte big-endian length, at most 64 KiB) instead of linking the core. On
 any failure it prints nothing and exits 1. It never prints its token. Its connection to the app
 (the Unix socket, its time limits) is in `src/transport.rs`, apart from the protocol in
 `src/main.rs`. It ships as a bundled
@@ -203,7 +205,7 @@ binary (`bundle.externalBin` in `tauri.conf.json`). The rules around it are in
 
 ### `crates/fixtures/`: the benchmark repositories
 
-`memegit-fixtures` writes the repositories every speed gate measures against: `history` (100,000
+`perseus-fixtures` writes the repositories every speed gate measures against: `history` (100,000
 commits) and `tree` (50,000 files). It writes each through one streamed `git fast-import` with fixed
 dates and seeded content, so a seed always gives the same hashes. A fixture is built in
 `<dir>.partial` and renamed into place when done; an existing repository is kept. `npm run fixtures`
@@ -284,22 +286,22 @@ touches a repository on the main thread.
 
 ### Threads of their own
 
-Every thread the app's code names (`memegit-…`), plus two unnamed ones worth knowing. Short helper
+Every thread the app's code names (`perseus-…`), plus two unnamed ones worth knowing. Short helper
 threads without a name (such as the login shell lookup's output reader) are left out.
 
 | Thread | Started by | Does |
 | --- | --- | --- |
 | the git lookup (unnamed) | `run` in `lib.rs` | finds Git and runs `git --version` while the window is made |
-| `memegit-shell-env` | `EnvSource::start` | reads the login shell's environment once, for `git` children |
-| `memegit-shell-end` | `end_shell` (`platform/mod.rs`), when a login shell lookup or a terminal's shell is ended | ends the shell's process group or session after its grace period, so the caller does not wait |
-| `memegit-watch` | each `Watcher` | coalesces file events ([watcher.md](watcher.md)) |
-| `memegit-graph` | each `GraphStore` | walks history and lays it out ([graph.md](graph.md)) |
-| `memegit-graph-report` | a graph whose report was held back | delivers the held-back progress report |
-| `memegit-progress` | the pacing of Git's progress lines (`write/progress.rs`) | delivers an update held back by the pacing |
-| `memegit-prompt-accept`, `memegit-prompt-conn`, `memegit-prompt-events` | `PromptService::start` | accept and serve the askpass helper's connections, and send prompt events |
-| `memegit-github-connect`, `memegit-github-repos` | the GitHub account (`github/account.rs`) | run a sign-in, and list the account's repositories |
-| `memegit-term-read`, `memegit-term-deliver`, `memegit-term-exit` | each terminal session (`terminal.rs`) | read the pseudo-terminal, hand the output to the session's callbacks, watch for the shell's exit |
-| `memegit-term-pump` | `term_open` (`commands/terminal.rs`) | joins the queued output into messages and sends them on the channel within `OUTPUT_WINDOW` |
+| `perseus-shell-env` | `EnvSource::start` | reads the login shell's environment once, for `git` children |
+| `perseus-shell-end` | `end_shell` (`platform/mod.rs`), when a login shell lookup or a terminal's shell is ended | ends the shell's process group or session after its grace period, so the caller does not wait |
+| `perseus-watch` | each `Watcher` | coalesces file events ([watcher.md](watcher.md)) |
+| `perseus-graph` | each `GraphStore` | walks history and lays it out ([graph.md](graph.md)) |
+| `perseus-graph-report` | a graph whose report was held back | delivers the held-back progress report |
+| `perseus-progress` | the pacing of Git's progress lines (`write/progress.rs`) | delivers an update held back by the pacing |
+| `perseus-prompt-accept`, `perseus-prompt-conn`, `perseus-prompt-events` | `PromptService::start` | accept and serve the askpass helper's connections, and send prompt events |
+| `perseus-github-connect`, `perseus-github-repos` | the GitHub account (`github/account.rs`) | run a sign-in, and list the account's repositories |
+| `perseus-term-read`, `perseus-term-deliver`, `perseus-term-exit` | each terminal session (`terminal.rs`) | read the pseudo-terminal, hand the output to the session's callbacks, watch for the shell's exit |
+| `perseus-term-pump` | `term_open` (`commands/terminal.rs`) | joins the queued output into messages and sends them on the channel within `OUTPUT_WINDOW` |
 | the measurement timeout (unnamed) | `measure::start_timeout`, measurement mode only | ends the run at `TIMEOUT` = 30 s |
 
 The auto fetch timer is not a thread: it is one async task spawned by `setup` on the async runtime
@@ -356,8 +358,8 @@ made the first time the interface asks about it.
 In the webview, `src/main.tsx` reads the settings once for the theme and the merge fast-forward
 and pull settings (`startTheme`, `startFastForward`), loads the previews, starts the auto fetch
 listener and the merge-not-recorded listener, and renders `Root`. `App` asks `startup_check`
-first: with no usable Git it shows one of "memegit cannot find Git", "memegit needs Git 2.35 or
-newer" or "memegit could not start", with a Retry button. Then it calls `session_restore`.
+first: with no usable Git it shows one of "GitPerseus cannot find Git", "GitPerseus needs Git 2.35 or
+newer" or "GitPerseus could not start", with a Retry button. Then it calls `session_restore`.
 `Root` marks the first frame (`markFirstFrame`), which lets the background fetch start, and
 preloads the dialogs only after the first frame and the first graph rows (or after
 `PREFETCH_WAIT_MS` = 3,000 ms).

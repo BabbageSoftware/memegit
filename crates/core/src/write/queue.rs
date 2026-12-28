@@ -129,7 +129,7 @@ impl Drop for Wanting<'_> {
 impl RepoWriter {
     /// The queue of `repo`, open in the tab with id `repo_id`: credential prompts its
     /// commands raise name that tab. Its undo copies go to a folder of its own,
-    /// `<git dir>/memegit/undo/<pid>-<random>/`; starting removes the folders of
+    /// `<git dir>/perseus/undo/<pid>-<random>/`; starting removes the folders of
     /// processes that have ended, never one of a live process. A folder an interactive
     /// rebase left when the app was killed is removed, or remembered until no rebase needs
     /// it ([`rebase_interactive::tidy_at_open`](super::rebase_interactive::tidy_at_open)).
@@ -364,7 +364,7 @@ impl WriteTurn<'_> {
         &self.writer.repo
     }
 
-    /// Records `words`, a line about work memegit did in-process, in the operation log,
+    /// Records `words`, a line about work GitPerseus did in-process, in the operation log,
     /// tagged with this repository and the current step. `action`: the line is one of an
     /// undo's actions, so it may be the step's main entry (only for a step whose main
     /// command is its first action). Returns the entry's `seq`.

@@ -11,13 +11,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::common::{TestRepo, newest, status, undo_newest, write_executable};
-use memegit_core::ErrorKind;
-use memegit_core::oplog::OpLog;
-use memegit_core::read::merge_tool;
-use memegit_core::steps::{CannotUndo, UndoState};
-use memegit_core::write::background_fetch::BackgroundFetch;
-use memegit_core::write::preview::{PreviewKey, matches};
-use memegit_core::write::{CancelToken, MergeToolOutcome, RepoWriter, cancellable};
+use perseus_core::ErrorKind;
+use perseus_core::oplog::OpLog;
+use perseus_core::read::merge_tool;
+use perseus_core::steps::{CannotUndo, UndoState};
+use perseus_core::write::background_fetch::BackgroundFetch;
+use perseus_core::write::preview::{PreviewKey, matches};
+use perseus_core::write::{CancelToken, MergeToolOutcome, RepoWriter, cancellable};
 
 /// A repository stopped in a merge with `a.txt` and `b.txt` conflicted (and `gone.txt`
 /// deleted on the incoming side), its merge tool `fake` running `script` on the file.
@@ -203,10 +203,10 @@ fn clean_writer_with_path(repo: &TestRepo, path: &str) -> (RepoWriter, Arc<OpLog
     let mut env = repo.clean_env();
     env.insert("PATH".into(), path.into());
     let oplog = Arc::new(OpLog::new(|_| {}));
-    let git = memegit_core::platform::locate_git().expect("locate git");
-    let runner = memegit_core::write::GitRunner::new(
+    let git = perseus_core::platform::locate_git().expect("locate git");
+    let runner = perseus_core::write::GitRunner::new(
         git,
-        memegit_core::write::EnvSource::fixed(env),
+        perseus_core::write::EnvSource::fixed(env),
         oplog.clone(),
         None,
         None,
@@ -230,9 +230,9 @@ async fn a_tool_that_cannot_start_is_told_in_the_apps_words_only_when_that_is_ce
     // The program a tool's command starts, checked by the core before anything runs: a
     // path, or a name looked up on the PATH.
     for cmd in [
-        "/nonexistent/memegit-tool \"$MERGED\"",
-        "'/nonexistent/memegit tool' \"$MERGED\"",
-        "memegit-no-such-program --wait \"$MERGED\"",
+        "/nonexistent/perseus-tool \"$MERGED\"",
+        "'/nonexistent/perseus tool' \"$MERGED\"",
+        "perseus-no-such-program --wait \"$MERGED\"",
     ] {
         repo.git(&["config", "mergetool.fake.cmd", cmd]);
         let e = writer
@@ -405,7 +405,7 @@ async fn a_refusal_by_git_itself_is_told_as_a_refusal() {
     let (repo, _) = conflicted("#!/bin/sh\nprintf 'resolved\\n' > \"$1\"\n");
     // Git refuses every command in a repository with an extension it does not know.
     repo.git(&["config", "core.repositoryformatversion", "1"]);
-    repo.git(&["config", "extensions.memegitunknown", "true"]);
+    repo.git(&["config", "extensions.perseusunknown", "true"]);
     let (writer, oplog) = repo.writer();
     let e = writer
         .conflict_merge_tool("a.txt", "fake")
@@ -422,7 +422,7 @@ async fn a_refusal_by_git_itself_is_told_as_a_refusal() {
         oplog
             .list()
             .iter()
-            .all(|e| !e.output.contains("memegitunknown"))
+            .all(|e| !e.output.contains("perseusunknown"))
     );
 }
 
@@ -504,7 +504,7 @@ async fn nothing_runs_for_a_path_or_setting_the_core_does_not_accept() {
         .unwrap_err();
     assert_eq!(
         e.message,
-        "vimdiff runs in a terminal, which memegit cannot give it. Run git mergetool in the \
+        "vimdiff runs in a terminal, which GitPerseus cannot give it. Run git mergetool in the \
          terminal panel instead."
     );
     repo.git(&["config", "merge.tool", "-x"]);
@@ -515,7 +515,7 @@ async fn nothing_runs_for_a_path_or_setting_the_core_does_not_accept() {
     assert_eq!(
         e.message,
         "No merge tool is set in your Git settings (merge.tool), or its name is not one \
-         memegit accepts."
+         GitPerseus accepts."
     );
     assert!(
         oplog
@@ -639,7 +639,7 @@ fn run_stoppable(
     writer: &Arc<RepoWriter>,
 ) -> (
     CancelToken,
-    tokio::task::JoinHandle<memegit_core::Result<MergeToolOutcome>>,
+    tokio::task::JoinHandle<perseus_core::Result<MergeToolOutcome>>,
 ) {
     let cancel = CancelToken::new();
     let run = tokio::spawn({
@@ -804,7 +804,7 @@ async fn the_exec_path_is_read_once_per_runner_not_per_open() {
     repo.git(&["config", "merge.tool", "opendiff"]);
     let fake = marks.join("fake-tool.sh");
     repo.git(&["config", "mergetool.opendiff.path", fake.to_str().unwrap()]);
-    let real = memegit_core::platform::locate_git().expect("locate git");
+    let real = perseus_core::platform::locate_git().expect("locate git");
     let dir = tempfile::tempdir().unwrap();
     let runs = dir.path().join("git-runs");
     let wrapper = dir.path().join("git");
@@ -817,14 +817,14 @@ async fn the_exec_path_is_read_once_per_runner_not_per_open() {
         ),
     );
     let env = repo.clean_env();
-    let git = memegit_core::platform::GitLocation {
+    let git = perseus_core::platform::GitLocation {
         path: wrapper,
         version: real.version,
     };
     let oplog = Arc::new(OpLog::new(|_| {}));
-    let runner = memegit_core::write::GitRunner::new(
+    let runner = perseus_core::write::GitRunner::new(
         git,
-        memegit_core::write::EnvSource::fixed(env),
+        perseus_core::write::EnvSource::fixed(env),
         oplog.clone(),
         None,
         None,

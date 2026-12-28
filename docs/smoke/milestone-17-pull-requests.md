@@ -10,12 +10,12 @@ step.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). Start `target/release/bundle/macos/memegit.app` from Finder or the Dock,
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). Start `target/release/bundle/macos/GitPerseus.app` from Finder or the Dock,
   not from a terminal. Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
-- A GitHub account that memegit can sign in with (Settings → GitHub → `Connect…`).
+- A GitHub account that GitPerseus can sign in with (Settings → GitHub → `Connect…`).
 - A throwaway repository on GitHub that you own and may delete afterwards, here called
-  `YOU/memegit-smoke-17`, created empty on github.com (no README). A second account or a
+  `YOU/perseus-smoke-17`, created empty on github.com (no README). A second account or a
   friend who can open one pull request on it helps with the `Mine` / `All` check, but
   you can skip that step.
 - VoiceOver (Cmd+F5) for section 2.
@@ -23,13 +23,13 @@ You need:
   with `YOU` replaced by your login. They set the repository's own `user.name` and
   `user.email`, so your global Git settings are not used or changed. They push over HTTPS
   with whatever your Git already uses for github.com. They touch nothing outside
-  `~/Desktop/memegit-smoke-17` and that one repository.
+  `~/Desktop/perseus-smoke-17` and that one repository.
 
   ```sh
-  mkdir -p ~/Desktop/memegit-smoke-17 && cd ~/Desktop/memegit-smoke-17
+  mkdir -p ~/Desktop/perseus-smoke-17 && cd ~/Desktop/perseus-smoke-17
   git init -q -b main work && cd work
   git config user.name "Smoke Me" && git config user.email me@example.com
-  git remote add origin https://github.com/YOU/memegit-smoke-17.git
+  git remote add origin https://github.com/YOU/perseus-smoke-17.git
   echo one > a.txt && git add a.txt && git commit -qm "Start" && git push -q -u origin main
   for b in ready-one waiting-two draft-three; do
     git switch -q -c "$b" main
@@ -45,7 +45,7 @@ You need:
 
 ## 1. When the section shows
 
-- [ ] Open `~/Desktop/memegit-smoke-17/work` in memegit while signed out of GitHub
+- [ ] Open `~/Desktop/perseus-smoke-17/work` in GitPerseus while signed out of GitHub
       (Settings → GitHub → `Disconnect` if needed). Under REMOTE there is a section
       `PULL REQUESTS` with one line: `Connect to GitHub to see pull requests`.
 - [ ] Click that line: the Connect dialog opens. Sign in. The section lists the three
@@ -74,7 +74,7 @@ You need:
       it is not listed; choose `All` in the chooser: it appears, and the count changes.
 - [ ] Switch to another tab and back: the chooser still says `All`.
 - [ ] On github.com, add a commit to `waiting-two` or close a pull request. Nothing
-      changes in memegit by itself within a minute (there is no timer of its own).
+      changes in GitPerseus by itself within a minute (there is no timer of its own).
 - [ ] Press Fetch in the toolbar: the list follows GitHub.
 - [ ] Right-click the heading: a menu with `Refresh`. Choose it: the list is asked again.
 - [ ] The `+` on the heading opens the Create pull request dialog.
@@ -109,13 +109,13 @@ You need:
       The last line is `More on GitHub…`; clicking it opens the repository's pull request
       page.
 - [ ] Fork any small public repository on github.com, clone your fork into
-      `~/Desktop/memegit-smoke-17/fork` with HTTPS, make a branch with one commit and push
-      it. Open it in memegit and let the section load. Open Create pull request…:
+      `~/Desktop/perseus-smoke-17/fork` with HTTPS, make a branch with one commit and push
+      it. Open it in GitPerseus and let the section load. Open Create pull request…:
       `Into repository` shows the original repository (chosen) and your fork, and Into is
       the original's default branch. Choose your fork: Into offers the fork's branches.
       Close the dialog without creating anything.
 
 ## Afterwards
 
-- Delete `YOU/memegit-smoke-17` on github.com (and the fork, if you made one).
-- Delete `~/Desktop/memegit-smoke-17`.
+- Delete `YOU/perseus-smoke-17` on github.com (and the fork, if you made one).
+- Delete `~/Desktop/perseus-smoke-17`.

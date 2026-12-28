@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use common::TestRepo;
-use memegit_core::terminal::{OutputWindow, TermSession};
+use perseus_core::terminal::{OutputWindow, TermSession};
 
 /// Long enough for a busy machine; every wait polls and returns as soon as it can.
 const WITHIN: Duration = Duration::from_secs(10);
@@ -402,7 +402,7 @@ fn a_job_left_by_a_shell_that_exited_keeps_running_while_the_session_is_open() {
             .and_then(|s| s.lines().filter_map(|l| l.trim().parse().ok()).max())
             .unwrap_or(0)
     };
-    std::thread::sleep(memegit_core::terminal::DISCARD_LIMIT + Duration::from_secs(1));
+    std::thread::sleep(perseus_core::terminal::DISCARD_LIMIT + Duration::from_secs(1));
     let mut before = 0;
     assert!(
         within(WITHIN, || {
@@ -538,18 +538,18 @@ fn a_flood_reaches_on_data_in_bounded_chunks() {
     drop(slow);
     let max = sizes.lock().unwrap().iter().copied().max().unwrap_or(0);
     assert!(
-        max <= memegit_core::terminal::READ_CHUNK,
+        max <= perseus_core::terminal::READ_CHUNK,
         "a chunk of {max} bytes"
     );
 }
 
 /// Set when this test binary is run again as [`exit_helper`]: the folder to record
 /// process ids in.
-const HELPER_DIR: &str = "MEMEGIT_TEST_TERMINAL_EXIT_DIR";
+const HELPER_DIR: &str = "PERSEUS_TEST_TERMINAL_EXIT_DIR";
 
 /// Set to `flood` for [`exit_helper`] to exit while a session floods a consumer that
 /// never returns; otherwise it exits with a shell and a job open.
-const HELPER_MODE: &str = "MEMEGIT_TEST_TERMINAL_EXIT_MODE";
+const HELPER_MODE: &str = "PERSEUS_TEST_TERMINAL_EXIT_MODE";
 
 /// Not a test: run by [`an_app_exiting_with_a_terminal_open_ends_its_shell_and_job`]
 /// in a process of its own, which exits with a session open.
@@ -619,7 +619,7 @@ fn exit_helper() {
 fn an_app_exiting_with_a_terminal_open_ends_its_shell_and_job() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
-    let dir_path = memegit_core::platform::canonical(dir.path()).unwrap();
+    let dir_path = perseus_core::platform::canonical(dir.path()).unwrap();
     let script = dir_path.join("job");
     std::fs::write(
         &script,
@@ -665,7 +665,7 @@ fn an_app_exiting_while_its_terminal_floods_a_stuck_consumer_quits_at_once() {
     let _serial = serial();
     let _watchdog = watchdog(HANG, "an_app_exiting_while_its_terminal_floods");
     let dir = tempfile::tempdir().unwrap();
-    let dir_path = memegit_core::platform::canonical(dir.path()).unwrap();
+    let dir_path = perseus_core::platform::canonical(dir.path()).unwrap();
     let leftovers = Leftovers::in_dir(&dir_path);
     let mut helper = Command::new(std::env::current_exe().unwrap())
         .args(["exit_helper", "--exact", "--ignored"])

@@ -10,7 +10,7 @@
 //!
 //! What it may find ([`Finding`]): the repository is not visible to the account (`404`:
 //! it does not exist, the account cannot see it, or its organisation has not approved
-//! memegit), the organisation needs its single sign-on (`403` with `X-GitHub-SSO`), the
+//! GitPerseus), the organisation needs its single sign-on (`403` with `X-GitHub-SSO`), the
 //! organisation restricts third-party apps (any other `403` that is not a rate limit), or,
 //! after a push only, the account can read but not push (`200` with `push` false). Any
 //! other answer finds nothing, and the run's own failure is shown as it is.
@@ -46,11 +46,11 @@ pub const UNANSWERED_FOR: Duration = Duration::from_secs(60);
 /// without a finding.
 pub const DEADLINE: Duration = Duration::from_secs(5);
 
-/// Why memegit's sign-in cannot reach a repository, as the check found it.
+/// Why GitPerseus's sign-in cannot reach a repository, as the check found it.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Finding {
     /// `404`: the repository does not exist, this account cannot see it, or its
-    /// organisation has not approved memegit. Its button opens the app's access page.
+    /// organisation has not approved GitPerseus. Its button opens the app's access page.
     NotVisible,
     /// `200` after a failed push, `permissions.push` false: the account can read the
     /// repository but not push to it. Its button opens the repository's page.
@@ -59,7 +59,7 @@ pub enum Finding {
     /// this sign-in may reach its repositories. Its button opens the sign-on page.
     SignOnNeeded,
     /// Any other `403` that is not a rate limit: the organisation restricts third-party
-    /// apps and has not approved memegit. Its button opens the app's access page.
+    /// apps and has not approved GitPerseus. Its button opens the app's access page.
     OrgNotApproved,
 }
 

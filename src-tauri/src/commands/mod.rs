@@ -27,7 +27,7 @@ pub mod steps;
 pub mod terminal;
 pub mod worktree;
 
-use memegit_core::{CoreError, ErrorKind};
+use perseus_core::{CoreError, ErrorKind};
 
 /// Runs `f` on a blocking thread, off the async runtime's worker threads and the main
 /// (interface) thread. A thread that stops before it answers is told as `message`, with

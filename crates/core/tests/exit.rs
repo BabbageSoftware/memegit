@@ -11,7 +11,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::TestRepo;
-use memegit_core::platform;
+use perseus_core::platform;
 
 /// True while a process with `pid` exists and is not a zombie.
 fn alive(pid: &str) -> bool {

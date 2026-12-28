@@ -1,4 +1,4 @@
-//! The submodules a step left behind: memegit never updates a submodule's working tree
+//! The submodules a step left behind: GitPerseus never updates a submodule's working tree
 //! (the runner turns `submodule.recurse` off, see
 //! [`KEEPS_SUBMODULE_RECURSE`](crate::write::runner)), so after a step that moved HEAD
 //! (a switch, a pull, a merge, a rebase, a reset, an undo) a submodule can be checked out

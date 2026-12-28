@@ -8,13 +8,13 @@ If something looks different, write down what you saw next to the step.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/GitPerseus.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
 - A small repository of your own with at least two commits, a second branch `feat` and
   a few tracked files. Make it in a folder for this session:
-  `mkdir -p ~/Desktop/memegit-smoke-8`. Delete the folder at the end.
+  `mkdir -p ~/Desktop/perseus-smoke-8`. Delete the folder at the end.
 - VoiceOver (Cmd+F5) for section 7.
 
 ## 1. Where Cmd+Z goes
@@ -39,7 +39,7 @@ You need:
    something, press **Cmd+Z**: the editor takes back the typing, and no undo dialog
    opens. Abort the merge afterwards.
 6. [ ] Show the terminal (bottom panel), click in it, type `echo hi` (do not press
-   Return), press **Cmd+Z**: no undo dialog opens and nothing of memegit's changes.
+   Return), press **Cmd+Z**: no undo dialog opens and nothing of GitPerseus's changes.
    Clear the line.
 7. [ ] With focus on the graph, press **Cmd+Shift+Z**: nothing opens and nothing
    changes.
@@ -70,8 +70,8 @@ You need:
    (focus on the graph, **Cmd+Z**, **Enter**): the box still says `my words`.
 4. [ ] Press **Cmd+Z** and, while the dialog shows, press **Enter** twice quickly: the
    undo runs once (the operation log shows one "Undo: …" step, not two).
-5. [ ] A refusal: commit something in memegit, then in memegit's terminal panel run
-   `git switch feat`. Back in memegit press **Cmd+Z**: the dialog
+5. [ ] A refusal: commit something in GitPerseus, then in GitPerseus's terminal panel run
+   `git switch feat`. Back in GitPerseus press **Cmd+Z**: the dialog
    says "You are on feat now; this step was made on main." and has only **Close**, which
    has focus. Close it and switch back to `main` in the terminal.
 6. [ ] Open a second repository in a new tab and stage a file there. Press **Cmd+Z**:
@@ -79,7 +79,7 @@ You need:
    **Cmd+Z**: the dialog names the first tab's newest step, not the other tab's.
 
 7. [ ] An undo that stops half-way, then is finished. Add an untracked folder `notes/`
-   holding `one/a.txt` and `two/b.txt`, and discard `notes/`. In memegit's terminal
+   holding `one/a.txt` and `two/b.txt`, and discard `notes/`. In GitPerseus's terminal
    panel run `mkdir -p notes/two && chmod a-w notes/two`. Press **Cmd+Z**, **Enter**: an
    error says "The undo stopped half-way: … Could not write "notes/two/b.txt" back.
    Press ⌘Z to finish it." `notes/one/a.txt` is back; `notes/two/b.txt` is not. The
@@ -100,7 +100,7 @@ You need:
    x.txt`.
 9. [ ] An operation finished in the terminal panel. Start a merge of `feat` that
    conflicts. In the terminal panel resolve it there: edit the file, `git add` it, run
-   `git commit --no-edit`. Without doing anything else in memegit, open the operation
+   `git commit --no-edit`. Without doing anything else in GitPerseus, open the operation
    log: the merge step no longer says "in progress"; it says "ended by another
    program: cannot be undone". Press **Cmd+Z** with focus on the graph: "Nothing to
    undo in this repository." (or the step before the merge, if one can be undone).
@@ -131,7 +131,7 @@ You need:
 
 ## 5. A rebase that stops
 
-1. [ ] Rebase `feat` onto `main` in memegit so that it stops on a conflict. The
+1. [ ] Rebase `feat` onto `main` in GitPerseus so that it stops on a conflict. The
    operation log shows the rebase step as "in progress". Press **Cmd+Z** with focus on
    the graph: the dialog says "A rebase is in progress. Abort it to go back to where it
    started, or finish it." with only **Close**. Abort the rebase.
@@ -170,4 +170,4 @@ You need:
 4. [ ] On a hard reset confirmation, VoiceOver reads "You can undo this with ⌘Z." as
    the dialog's description.
 
-When done: quit memegit and delete `~/Desktop/memegit-smoke-8`.
+When done: quit GitPerseus and delete `~/Desktop/perseus-smoke-8`.

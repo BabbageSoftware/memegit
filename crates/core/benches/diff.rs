@@ -16,15 +16,15 @@
 //! Repositories are opened with `Repo::open_isolated`, and every Git the bench starts has
 //! its own `HOME` and `XDG_CONFIG_HOME`: the developer's configuration changes nothing.
 //!
-//! `cargo bench -p memegit-core --bench diff -- --gate`
+//! `cargo bench -p perseus-core --bench diff -- --gate`
 
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use memegit_core::Repo;
-use memegit_core::read::commits;
-use memegit_core::read::diff::{self, DiffBody, WorktreeSide};
+use perseus_core::Repo;
+use perseus_core::read::commits;
+use perseus_core::read::diff::{self, DiffBody, WorktreeSide};
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/fixtures/history");
 const TAG: &str = "fixture/diff-2000";

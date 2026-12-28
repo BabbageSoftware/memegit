@@ -5,7 +5,7 @@ same lines.
 Applying a stash can leave conflicts too.
 This page explains how to resolve them in the app.
 
-When an operation you start in memegit stops with conflicts, memegit can resolve some files for
+When an operation you start in GitPerseus stops with conflicts, GitPerseus can resolve some files for
 you, and nothing is accepted until you press **Accept**.
 This is described on [Automatic conflict resolution](auto-resolve.md).
 
@@ -42,7 +42,7 @@ It then says: `Nothing is conflicted. Git may have stopped because the commit be
 hook failed: Continue to commit what is staged, Skip to leave out the commit it stopped at, or
 Abort to end the rebase.` (with the operation's name).
 
-In a rebase memegit started, when a commit was made at the stop, it says instead: `Nothing is
+In a rebase GitPerseus started, when a commit was made at the stop, it says instead: `Nothing is
 conflicted. A commit was made at this stop. Skip leaves out the commit the rebase stopped at, not
 yours. Continue to go on, or Abort to end the rebase.`
 

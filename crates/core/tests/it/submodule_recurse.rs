@@ -1,5 +1,5 @@
 //! What each action does to the work inside a submodule when the person's configuration
-//! says `submodule.recurse=true`. memegit's questions never name a file inside a submodule
+//! says `submodule.recurse=true`. GitPerseus's questions never name a file inside a submodule
 //! and its undo keeps no copy of one, so no action may change the files there: every
 //! probe below gives a submodule, in turn, (a) a modified tracked file, (b) an untracked
 //! file and (c) a staged change, runs the action as the app runs it, and checks that the
@@ -11,9 +11,9 @@
 //! action, the work, what the action answered, and whether the work was kept.
 
 use crate::common::TestRepo;
-use memegit_core::write::progress::Progress;
-use memegit_core::write::remote_ops::PullMode;
-use memegit_core::write::{CancelToken, FastForward, RepoWriter, SUBMODULE_NOT_DISCARDED};
+use perseus_core::write::progress::Progress;
+use perseus_core::write::remote_ops::PullMode;
+use perseus_core::write::{CancelToken, FastForward, RepoWriter, SUBMODULE_NOT_DISCARDED};
 
 /// The kinds of work a submodule's working tree can hold.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -160,7 +160,7 @@ fn sm_head(repo: &TestRepo) -> Option<String> {
 }
 
 /// What an action answered: `ok`, or its error's message.
-fn said<T>(result: memegit_core::Result<T>) -> String {
+fn said<T>(result: perseus_core::Result<T>) -> String {
     match result {
         Ok(_) => "ok".into(),
         Err(e) => format!("error: {}", e.message.lines().next().unwrap_or("")),
@@ -537,7 +537,7 @@ async fn a_pulls_fetch_still_fetches_into_the_submodule() {
 #[tokio::test]
 async fn a_hard_reset_leaves_a_submodule_alone() {
     probe("reset --hard", OK, behind, async |fx, w| {
-        said(w.reset(&fx.b, memegit_core::write::ResetMode::Hard).await)
+        said(w.reset(&fx.b, perseus_core::write::ResetMode::Hard).await)
     })
     .await;
 }
@@ -720,7 +720,7 @@ async fn a_staged_move_of_the_persons_own_is_not_told() {
 
     fx.repo.git(&["commit", "-q", "-m", "move sm"]);
     writer
-        .reset(&base, memegit_core::write::ResetMode::Soft)
+        .reset(&base, perseus_core::write::ResetMode::Soft)
         .await
         .expect("soft reset");
     assert_eq!(fx.repo.git(&["rev-parse", "HEAD"]), base);

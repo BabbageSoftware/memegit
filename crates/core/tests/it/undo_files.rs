@@ -8,15 +8,15 @@
 use std::path::Path;
 
 use crate::common::{RepoState, TestRepo, newest, symlink, undo_newest, write_executable};
-use memegit_core::Repo;
-use memegit_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
-use memegit_core::steps::{CannotUndo, Cover, CoverRequest, UndoState, UndoTarget, Wait};
-use memegit_core::write::patch::LineSelection;
-use memegit_core::write::{ConflictSide, RepoWriter};
+use perseus_core::Repo;
+use perseus_core::read::diff::{self, DiffBody, FileDiff, LineKind, WorktreeSide};
+use perseus_core::steps::{CannotUndo, Cover, CoverRequest, UndoState, UndoTarget, Wait};
+use perseus_core::write::patch::LineSelection;
+use perseus_core::write::{ConflictSide, RepoWriter};
 
 const STAGING_CHANGED: &str = "The staging area changed after this step.";
 const DATA_GONE: &str = "Cannot be undone: the data is gone (Git removed it).";
-const NO_RECORD: &str = "memegit could not keep what undo needs, so nothing was changed.";
+const NO_RECORD: &str = "GitPerseus could not keep what undo needs, so nothing was changed.";
 
 fn paths(list: &[&str]) -> Vec<String> {
     list.iter().map(|p| p.to_string()).collect()
@@ -104,14 +104,14 @@ fn chmod(path: &Path, mode: &str) {
     assert!(ok);
 }
 
-/// The copies in every writer's folder under `<git_dir>/memegit/undo/`.
+/// The copies in every writer's folder under `<git_dir>/perseus/undo/`.
 fn undo_dir(git_dir: &Path) -> Vec<String> {
     let list = |dir: &Path| -> Vec<std::fs::DirEntry> {
         std::fs::read_dir(dir)
             .map(|entries| entries.map(|e| e.unwrap()).collect())
             .unwrap_or_default()
     };
-    let mut names: Vec<String> = list(&git_dir.join("memegit/undo"))
+    let mut names: Vec<String> = list(&git_dir.join("perseus/undo"))
         .into_iter()
         .filter(|e| e.file_type().unwrap().is_dir())
         .flat_map(|folder| list(&folder.path()))
@@ -472,7 +472,7 @@ async fn discard_undo_of_a_folder_touches_only_what_the_discard_removed() {
     assert_eq!(plan.lines[0].paths, ["assets/logo.svg"]);
     assert_eq!(
         plan.commands[0],
-        "memegit writes the saved content of 1 file back"
+        "GitPerseus writes the saved content of 1 file back"
     );
 
     // The inode is Unix's; Windows' file index is not in stable Rust.
@@ -491,7 +491,7 @@ async fn discard_undo_of_a_folder_touches_only_what_the_discard_removed() {
     let notes = oplog
         .list()
         .into_iter()
-        .find(|e| e.command == "memegit notes the saved data this undo uses")
+        .find(|e| e.command == "GitPerseus notes the saved data this undo uses")
         .expect("the notes line");
     assert!(!notes.output.contains(".DS_Store"), "{}", notes.output);
 }
@@ -563,7 +563,7 @@ async fn a_folder_copy_set_holds_everything_git_clean_removes() {
     );
 
     let set =
-        memegit_core::steps::files::discard_copy_set_of(&repo.repo(), &paths(&["pkg/"])).unwrap();
+        perseus_core::steps::files::discard_copy_set_of(&repo.repo(), &paths(&["pkg/"])).unwrap();
     for path in &removed {
         assert!(set.contains(path), "{path} is not in the copy set {set:?}");
     }
@@ -812,7 +812,7 @@ async fn a_promised_discard_is_refused_when_an_operation_started_after_the_confi
     };
     assert!(writer.undo_cover(request).await.unwrap().undoable);
     writer
-        .merge("other", memegit_core::write::FastForward::Never)
+        .merge("other", perseus_core::write::FastForward::Never)
         .await
         .unwrap();
     let before = repo.state();
@@ -904,7 +904,7 @@ async fn a_promised_discard_of_a_file_that_became_unreadable_is_refused_and_name
 
 #[tokio::test]
 async fn the_default_file_limit_is_5000() {
-    assert_eq!(memegit_core::steps::MAX_COPY_FILES, 5_000);
+    assert_eq!(perseus_core::steps::MAX_COPY_FILES, 5_000);
 }
 
 #[tokio::test]
@@ -988,7 +988,7 @@ async fn hard_reset_copy_set_holds_untracked_ignored_and_folder_files() {
     repo.git(&["add", "s.txt"]);
 
     let id = gix::ObjectId::from_hex(target.as_bytes()).unwrap();
-    let set = memegit_core::steps::files::hard_reset_copy_set(&repo.repo(), id).unwrap();
+    let set = perseus_core::steps::files::hard_reset_copy_set(&repo.repo(), id).unwrap();
     assert_eq!(
         set,
         paths(&["build.log", "d/x.txt", "m.txt", "p", "s.txt", "u.txt"])
@@ -1081,11 +1081,11 @@ async fn l8_discard_undo_whose_index_put_fails_is_partly_undone_then_finished() 
     let log = oplog.list();
     let notes = log
         .iter()
-        .position(|e| e.command == "memegit notes the saved data this undo uses")
+        .position(|e| e.command == "GitPerseus notes the saved data this undo uses")
         .expect("the notes line");
     let first_action = log
         .iter()
-        .position(|e| e.command == "memegit writes the saved content of 2 files back")
+        .position(|e| e.command == "GitPerseus writes the saved content of 2 files back")
         .expect("the content line");
     assert!(notes < first_action);
     let copy = writer.undo_folder().join(format!("{discard}-before.index"));
@@ -1148,7 +1148,7 @@ async fn a_partly_undone_step_can_still_be_finished_after_a_push() {
             None,
             None,
             |_| {},
-            &memegit_core::write::CancelToken::new(),
+            &perseus_core::write::CancelToken::new(),
         )
         .await
         .unwrap();
@@ -1187,7 +1187,7 @@ async fn a_finish_refused_by_a_stage_beneath_a_push_says_to_unstage_it() {
             None,
             None,
             |_| {},
-            &memegit_core::write::CancelToken::new(),
+            &perseus_core::write::CancelToken::new(),
         )
         .await
         .unwrap();
@@ -1280,7 +1280,7 @@ async fn after_a_half_way_stop_and_a_push_a_newer_stage_is_undone_first_and_then
             None,
             None,
             |_| {},
-            &memegit_core::write::CancelToken::new(),
+            &perseus_core::write::CancelToken::new(),
         )
         .await
         .unwrap();
@@ -1459,11 +1459,11 @@ async fn the_copy_set_in_a_repository_with_a_filter_driver_runs_no_git() {
     repo.write("g.dat", b"untouched\n");
     let head = repo.commit("base");
     // A driver whose program does not exist: any Git that runs it fails.
-    repo.git(&["config", "filter.x.clean", "no-such-filter-program-memegit"]);
+    repo.git(&["config", "filter.x.clean", "no-such-filter-program-perseus"]);
     repo.git(&[
         "config",
         "filter.x.smudge",
-        "no-such-filter-program-memegit",
+        "no-such-filter-program-perseus",
     ]);
     repo.git(&["config", "filter.x.required", "true"]);
     let ok = std::process::Command::new("touch")
@@ -1475,7 +1475,7 @@ async fn the_copy_set_in_a_repository_with_a_filter_driver_runs_no_git() {
     assert!(ok);
 
     let id = gix::ObjectId::from_hex(head.as_bytes()).unwrap();
-    let set = memegit_core::steps::files::hard_reset_copy_set(&repo.repo(), id).unwrap();
+    let set = perseus_core::steps::files::hard_reset_copy_set(&repo.repo(), id).unwrap();
     assert!(set.contains(&"f.dat".to_string()), "{set:?}");
     let (writer, _) = repo.writer();
     assert_eq!(
@@ -1504,11 +1504,11 @@ async fn the_filter_driver_copy_set_holds_a_file_rewritten_with_its_time_and_siz
         .success();
     assert!(ok);
     let head = repo.commit("base");
-    repo.git(&["config", "filter.x.clean", "no-such-filter-program-memegit"]);
+    repo.git(&["config", "filter.x.clean", "no-such-filter-program-perseus"]);
     repo.git(&[
         "config",
         "filter.x.smudge",
-        "no-such-filter-program-memegit",
+        "no-such-filter-program-perseus",
     ]);
     repo.git(&["config", "filter.x.required", "true"]);
 
@@ -1527,7 +1527,7 @@ async fn the_filter_driver_copy_set_holds_a_file_rewritten_with_its_time_and_siz
     assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), mtime);
 
     let id = gix::ObjectId::from_hex(head.as_bytes()).unwrap();
-    let set = memegit_core::steps::files::hard_reset_copy_set(&repo.repo(), id).unwrap();
+    let set = perseus_core::steps::files::hard_reset_copy_set(&repo.repo(), id).unwrap();
     assert!(set.contains(&"f.dat".to_string()), "{set:?}");
 }
 
@@ -1585,14 +1585,14 @@ async fn an_undo_gives_the_index_back_its_time() {
 
 #[tokio::test]
 async fn the_apps_own_status_sees_the_index_an_undo_put_back() {
-    use memegit_core::read::status::status_with_gix;
+    use perseus_core::read::status::status_with_gix;
     let repo = TestRepo::new();
     repo.write("a.txt", b"one\n");
     repo.commit("base");
     repo.write("a.txt", b"two\n");
     let (writer, _) = repo.writer();
     let app = writer.repo();
-    let listed = |list: &[memegit_core::read::commits::FileChange]| {
+    let listed = |list: &[perseus_core::read::commits::FileChange]| {
         list.iter().any(|change| change.path == "a.txt")
     };
 
@@ -1618,10 +1618,10 @@ async fn a_discard_during_a_stopped_operation_keeps_no_copy() {
     let repo = diverged();
     let (writer, _) = repo.writer();
     let outcome = writer
-        .merge("other", memegit_core::write::FastForward::Never)
+        .merge("other", perseus_core::write::FastForward::Never)
         .await
         .unwrap();
-    assert_eq!(outcome, memegit_core::write::OpOutcome::Conflicts);
+    assert_eq!(outcome, perseus_core::write::OpOutcome::Conflicts);
     let request = CoverRequest::Discard {
         paths: paths(&["c.txt"]),
     };
@@ -1629,11 +1629,11 @@ async fn a_discard_during_a_stopped_operation_keeps_no_copy() {
     let cover = writer.undo_cover(request).await.unwrap();
     assert!(!cover.undoable);
     let git_dir = repo.path().join(".git");
-    let copies = memegit_core::steps::files::content_copies(&git_dir);
+    let copies = perseus_core::steps::files::content_copies(&git_dir);
     writer.discard(&paths(&["c.txt"])).await.unwrap();
     assert!(!repo.path().join("c.txt").exists());
     assert_eq!(
-        memegit_core::steps::files::content_copies(&git_dir),
+        perseus_core::steps::files::content_copies(&git_dir),
         copies,
         "nothing copied"
     );
@@ -1651,12 +1651,12 @@ async fn a_hard_reset_reads_the_changes_once_in_its_turn() {
     repo.write("a.txt", b"changed\n");
     let (writer, _) = repo.writer();
     let target = repo.git(&["rev-parse", "HEAD~1"]);
-    let before = memegit_core::steps::files::changes_reads(&repo.path().join(".git"));
+    let before = perseus_core::steps::files::changes_reads(&repo.path().join(".git"));
     writer
-        .reset(&target, memegit_core::write::ResetMode::Hard)
+        .reset(&target, perseus_core::write::ResetMode::Hard)
         .await
         .unwrap();
-    let reads = memegit_core::steps::files::changes_reads(&repo.path().join(".git")) - before;
+    let reads = perseus_core::steps::files::changes_reads(&repo.path().join(".git")) - before;
     assert_eq!(reads, 1, "one read of the changes in the turn");
     assert!(matches!(newest(&writer).undo, UndoState::CanBeUndone));
 }

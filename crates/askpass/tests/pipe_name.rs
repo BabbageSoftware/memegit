@@ -9,29 +9,29 @@ use pipe_name::{LOCAL_PIPE_PREFIX, MAX_PIPE_NAME, is_local_pipe_name};
 #[test]
 fn a_local_pipe_with_a_plain_name_is_accepted() {
     assert!(is_local_pipe_name(
-        r"\\.\pipe\memegit-0123456789abcdef0123456789abcdef"
+        r"\\.\pipe\perseus-0123456789abcdef0123456789abcdef"
     ));
     assert!(is_local_pipe_name(r"\\.\pipe\A_b-9"));
 }
 
 #[test]
 fn another_computers_pipe_is_refused() {
-    assert!(!is_local_pipe_name(r"\\server\pipe\memegit-0123"));
-    assert!(!is_local_pipe_name(r"\\192.168.0.1\pipe\memegit-0123"));
-    assert!(!is_local_pipe_name(r"\\localhost\pipe\memegit-0123"));
+    assert!(!is_local_pipe_name(r"\\server\pipe\perseus-0123"));
+    assert!(!is_local_pipe_name(r"\\192.168.0.1\pipe\perseus-0123"));
+    assert!(!is_local_pipe_name(r"\\localhost\pipe\perseus-0123"));
 }
 
 #[test]
 fn every_other_form_of_the_prefix_is_refused() {
     for name in [
-        r"\\?\pipe\memegit",
-        r"//./pipe/memegit",
-        r"\\.\PIPE\memegit",
-        r"\\.\pipe/memegit",
-        r"\??\pipe\memegit",
-        r"\Device\NamedPipe\memegit",
+        r"\\?\pipe\perseus",
+        r"//./pipe/perseus",
+        r"\\.\PIPE\perseus",
+        r"\\.\pipe/perseus",
+        r"\??\pipe\perseus",
+        r"\Device\NamedPipe\perseus",
         r"\\.\pipe",
-        "memegit",
+        "perseus",
         "",
     ] {
         assert!(!is_local_pipe_name(name), "{name}");

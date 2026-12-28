@@ -144,7 +144,7 @@ fn spawn_report(
 ) -> Result<JoinHandle<()>> {
     let repo = repo.clone();
     std::thread::Builder::new()
-        .name("memegit-watch".into())
+        .name("perseus-watch".into())
         .spawn(move || report(&repo, common.as_deref(), &rx, on_change, on_gone))
         .map_err(|e| watch_error(Path::new(""), e))
 }
@@ -409,7 +409,7 @@ fn classify_git(rel: &Path) -> Option<ChangeScope> {
     match first {
         "index" if only => Some(ChangeScope::Index),
         // Rewritten by every fetch, even one that brought nothing (a background fetch
-        // every minute); nothing memegit shows reads it, and a fetch that changed a
+        // every minute); nothing GitPerseus shows reads it, and a fetch that changed a
         // reference changes `refs/` or `packed-refs` too.
         "FETCH_HEAD" if only => None,
         // HEAD, ORIG_HEAD, MERGE_HEAD, CHERRY_PICK_HEAD, REVERT_HEAD.

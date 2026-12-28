@@ -9,17 +9,17 @@
 //!
 //! No threshold is decided for it yet: `--gate` is accepted and it exits 0.
 //!
-//! `cargo bench -p memegit-core --bench runner`
+//! `cargo bench -p perseus-core --bench runner`
 
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use memegit_core::oplog::OpLog;
-use memegit_core::platform::locate_git;
-use memegit_core::prompt::{PromptAsker, PromptContext, PromptOperation};
-use memegit_core::write::{CancelToken, EnvSource, GitCmd, GitRunner};
+use perseus_core::oplog::OpLog;
+use perseus_core::platform::locate_git;
+use perseus_core::prompt::{PromptAsker, PromptContext, PromptOperation};
+use perseus_core::write::{CancelToken, EnvSource, GitCmd, GitRunner};
 
 const WARMUP: usize = 20;
 const RUNS: usize = 301;

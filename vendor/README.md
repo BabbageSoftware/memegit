@@ -1,6 +1,6 @@
 # Vendored crates
 
-memegit resolves conflicted files again, by function, class and key, with
+GitPerseus resolves conflicted files again, by function, class and key, with
 `weave-core` and the `sem-core` parser it is built on. Both are copied here at
 exactly the versions published on crates.io and used through
 `[patch.crates-io]` in the workspace manifest, so that six changes can be made
@@ -17,10 +17,10 @@ The published packages ship no license file. Each copy here carries
 written here: the standard texts, with a copyright line naming "the <crate>
 authors" and the repository, since the packages name no holder. They are not
 the upstream repositories' own files (fetching those needs the network).
-memegit uses the crates under MIT.
+GitPerseus uses the crates under MIT.
 
-Every change is marked in the source with a comment that starts `memegit:`.
-`grep -rn "memegit:" vendor/` lists them.
+Every change is marked in the source with a comment that starts `perseus:`.
+`grep -rn "perseus:" vendor/` lists them.
 
 ## The six changes
 
@@ -43,12 +43,12 @@ Every change is marked in the source with a comment that starts `memegit:`.
    - Where: `vendor/sem-core/src/parser/cache.rs`, `config()` (and the
      now-unused `DEFAULT_CAPACITY_BYTES`, marked `allow(dead_code)`).
    - What: `config()` returns a constant: cache on, in memory only, capped at
-     32 MiB (`MEMEGIT_CAPACITY_BYTES`), `disk_dir: None`. The published version
+     32 MiB (`PERSEUS_CAPACITY_BYTES`), `disk_dir: None`. The published version
      read `SEM_PARSE_CACHE`, `SEM_PARSE_CACHE_BYTES`, `SEM_PARSE_CACHE_DISK`,
      `SEM_PARSE_CACHE_DIR`, `XDG_CACHE_HOME` and `HOME`, and with
      `SEM_PARSE_CACHE_DISK` set wrote entity lists to a directory on disk.
-   - Why: no library in memegit reads the environment or writes a file the
-     person did not ask for. memegit clears the cache
+   - Why: no library in GitPerseus reads the environment or writes a file the
+     person did not ask for. GitPerseus clears the cache
      (`sem_core::parser::cache::clear()`) after every run.
 
 3. **The two debug environment reads are removed.**
@@ -60,7 +60,7 @@ Every change is marked in the source with a comment that starts `memegit:`.
 
 4. **sem-core's on-disk facts store is not compiled with its CBOR crates.**
    - Where: `vendor/sem-core/Cargo.toml` (`ciborium` made `optional`, behind a
-     new feature `facts-store`, which memegit does not turn on) and
+     new feature `facts-store`, which GitPerseus does not turn on) and
      `vendor/sem-core/src/parser/facts_store.rs` (a small `mod ciborium` used
      when the feature is off: every load is a clean miss, every save fails).
    - Why: `ciborium`, `ciborium-io` and `ciborium-ll` are Apache-2.0 only, and
@@ -80,7 +80,7 @@ Every change is marked in the source with a comment that starts `memegit:`.
      merge, so the region stays a conflict, and sets a flag on the thread that
      `merge_went_too_deep()` reads and clears. `merge_collection` reaches
      `merge_node` again for each element it descends into, so its levels are
-     counted too. memegit leaves such a file as "nests too deeply"; its own
+     counted too. GitPerseus leaves such a file as "nests too deeply"; its own
      `MAX_TREE_DEPTH` is this constant.
    - Why: the element merge recursed once per tree level with no bound, and
      not only over the versions' trees: it re-parses line ranges on their own,
@@ -94,15 +94,15 @@ Every change is marked in the source with a comment that starts `memegit:`.
    - What: `parse_tree` with tree-sitter's progress callback, asking a closure
      as the parse goes; `None` once it says stop (the parser is then reset).
      The read is the one `tree_sitter::Parser::parse` uses.
-   - Why: memegit's depth guard parses each version before the library runs,
+   - Why: GitPerseus's depth guard parses each version before the library runs,
      and a version written to drive the parser's error recovery takes seconds.
-     The guard stops at its budget, the run's time limit or a cancel. memegit
+     The guard stops at its budget, the run's time limit or a cancel. GitPerseus
      does not depend on `tree-sitter` itself, so the call lives here.
 
 `serde_yaml` (and with it `ryu`, Apache-2.0 OR BSL-1.0) stays: sem-core
 (`plugins/yaml.rs`, `system/config.rs`, `system/contracts.rs`,
 `system/lockfiles.rs`) and weave-core (`datafile.rs`, `dataunion.rs`) use it,
-and cutting it out of both is not a small change. memegit itself no longer
+and cutting it out of both is not a small change. GitPerseus itself no longer
 tries YAML files.
 
 ## Redoing the changes on a new version
@@ -122,11 +122,11 @@ tries YAML files.
    does not reach (sem-core's graph, session, differ, dataflow, system, index,
    persist and git modules today). Check by following weave-core's
    `use sem_core::` items.
-4. Run the resolver's tests: `cargo test -p memegit-core --test it auto_resolve`
+4. Run the resolver's tests: `cargo test -p perseus-core --test it auto_resolve`
    (the `auto_resolve*` modules of `crates/core/tests/it/`) and
-   `cargo test -p memegit-core --test auto_resolve_cache`.
+   `cargo test -p perseus-core --test auto_resolve_cache`.
 5. Run the resolver's slow tests too, which the default run skips:
-   `cargo test -p memegit-core --lib resolve:: -- --ignored` (a few minutes in a
+   `cargo test -p perseus-core --lib resolve:: -- --ignored` (a few minutes in a
    debug build: depth hidden in strings and comments in every ending, at the size
    cap, and the library's counter on the production stack). Run them after any
    change to the vendored crates or to `crates/core/src/resolve/`.

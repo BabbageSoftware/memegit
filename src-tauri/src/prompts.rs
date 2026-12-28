@@ -4,17 +4,17 @@
 //! The socket's folder is made owner-only and randomly named; the helper is looked for
 //! beside the running binary (in development builds also in the folders above it), never
 //! on `PATH`. What a prompt carries, how its answer is kept out of the log and when it is
-//! withdrawn are the hub's rules (`memegit_core::prompt`), not this file's.
+//! withdrawn are the hub's rules (`perseus_core::prompt`), not this file's.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use memegit_core::Result;
-use memegit_core::platform;
-use memegit_core::prompt::{PromptEvent, PromptHub};
+use perseus_core::Result;
+use perseus_core::platform;
+use perseus_core::prompt::{PromptEvent, PromptHub};
 
 /// The askpass helper's file name, as `bundle.externalBin` places it.
-const HELPER: &str = "memegit-askpass";
+const HELPER: &str = "perseus-askpass";
 
 /// A running hub and the folder made for its socket.
 pub struct PromptService {
@@ -31,7 +31,7 @@ impl PromptService {
         parent: &Path,
         on_event: impl Fn(PromptEvent) + Send + Sync + 'static,
     ) -> Result<PromptService> {
-        let dir = platform::create_private_dir(parent, "memegit-")?;
+        let dir = platform::create_private_dir(parent, "perseus-")?;
         match PromptHub::start(&dir, on_event) {
             Ok(hub) => Ok(PromptService { hub, dir }),
             Err(e) => {
@@ -81,15 +81,15 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let name = format!("{HELPER}{}", std::env::consts::EXE_SUFFIX);
         let profile = root.path().join("debug");
-        let deep = profile.join("build/memegit/hash/out");
+        let deep = profile.join("build/perseus/hash/out");
         std::fs::create_dir_all(&deep).unwrap();
-        assert_eq!(helper_near(&profile.join("memegit"), 5), None);
+        assert_eq!(helper_near(&profile.join("perseus"), 5), None);
 
         std::fs::write(profile.join(&name), "").unwrap();
         let found = Some(profile.join(&name));
-        assert_eq!(helper_near(&profile.join("memegit"), 0), found);
-        assert_eq!(helper_near(&deep.join("memegit_lib-123"), 5), found);
-        assert_eq!(helper_near(&deep.join("memegit_lib-123"), 3), None);
+        assert_eq!(helper_near(&profile.join("perseus"), 0), found);
+        assert_eq!(helper_near(&deep.join("perseus_lib-123"), 5), found);
+        assert_eq!(helper_near(&deep.join("perseus_lib-123"), 3), None);
     }
 
     #[test]

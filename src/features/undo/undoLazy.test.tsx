@@ -28,7 +28,7 @@ const PLAN = {
   step: 7,
   title: "Undo: Discard 3 files",
   lines: [{ text: "Puts the staging area back as it was.", paths: [] }],
-  commands: ["memegit puts the saved staging area in place"],
+  commands: ["GitPerseus puts the saved staging area in place"],
   refusal: null,
 };
 

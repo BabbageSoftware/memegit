@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use memegit_core::Repo;
-use memegit_core::oplog::OpLog;
-use memegit_core::write::{EnvSource, GitRunner, RepoWriter};
+use perseus_core::Repo;
+use perseus_core::oplog::OpLog;
+use perseus_core::write::{EnvSource, GitRunner, RepoWriter};
 
 /// A repository in its own temporary folder, removed on drop.
 ///
@@ -97,7 +97,7 @@ impl TestRepo {
     /// An empty repository on branch `main`, with a test identity.
     pub fn new() -> Self {
         let root = tempfile::tempdir().expect("create temp dir");
-        let base = memegit_core::platform::canonical(root.path()).expect("canonicalize temp dir");
+        let base = perseus_core::platform::canonical(root.path()).expect("canonicalize temp dir");
         let path = base.join("repo");
         let global_config = base.join("gitconfig");
         std::fs::create_dir(&path).expect("create repo dir");
@@ -295,7 +295,7 @@ impl TestRepo {
     pub fn writer_with_env(&self, extra: &[(&str, &str)]) -> (RepoWriter, Arc<OpLog>) {
         let env = self.clean_env_with(extra);
         let oplog = Arc::new(OpLog::new(|_| {}));
-        let git = memegit_core::platform::locate_git().expect("locate git");
+        let git = perseus_core::platform::locate_git().expect("locate git");
         let runner = GitRunner::new(git, EnvSource::fixed(env), oplog.clone(), None, None);
         (RepoWriter::new(self.repo(), Arc::new(runner), 1), oplog)
     }
@@ -308,27 +308,27 @@ impl TestRepo {
     }
 }
 
-/// The status of `repo` as memegit reads it, with this process's Git and [`git_env`]
+/// The status of `repo` as GitPerseus reads it, with this process's Git and [`git_env`]
 /// (a home of its own, made for the read, and no global configuration).
-pub fn status(repo: &Repo) -> memegit_core::Result<memegit_core::read::status::Status> {
+pub fn status(repo: &Repo) -> perseus_core::Result<perseus_core::read::status::Status> {
     let home = tempfile::tempdir().expect("create temp dir");
-    let git = memegit_core::read::status::GitStatus {
-        git: memegit_core::platform::locate_git().expect("locate git"),
+    let git = perseus_core::read::status::GitStatus {
+        git: perseus_core::platform::locate_git().expect("locate git"),
         env: EnvSource::fixed(git_env(home.path(), Path::new("/dev/null"))),
     };
-    memegit_core::read::status::status(repo, &git)
+    perseus_core::read::status::status(repo, &git)
 }
 
-/// `git status` as memegit's plain Git route runs it ([`status_with_git`]), with
+/// `git status` as GitPerseus's plain Git route runs it ([`status_with_git`]), with
 /// [`TestRepo::clean_env`] in place of this process's environment
 /// ([`status_with_git_env`]).
 ///
-/// [`status_with_git`]: memegit_core::read::status::status_with_git
-/// [`status_with_git_env`]: memegit_core::read::status::status_with_git_env
-pub fn status_by_git(t: &TestRepo) -> memegit_core::Result<memegit_core::read::status::Status> {
-    memegit_core::read::status::status_with_git_env(
+/// [`status_with_git`]: perseus_core::read::status::status_with_git
+/// [`status_with_git_env`]: perseus_core::read::status::status_with_git_env
+pub fn status_by_git(t: &TestRepo) -> perseus_core::Result<perseus_core::read::status::Status> {
+    perseus_core::read::status::status_with_git_env(
         &t.repo(),
-        &memegit_core::platform::locate_git().expect("locate git"),
+        &perseus_core::platform::locate_git().expect("locate git"),
         &t.clean_env(),
     )
 }
@@ -402,7 +402,7 @@ impl TestRepo {
     /// `file://` (see [`TestRepo::url`]). Its working-tree methods do not apply.
     pub fn new_bare() -> Self {
         let root = tempfile::tempdir().expect("create temp dir");
-        let base = memegit_core::platform::canonical(root.path()).expect("canonicalize temp dir");
+        let base = perseus_core::platform::canonical(root.path()).expect("canonicalize temp dir");
         let path = base.join("remote.git");
         let global_config = base.join("gitconfig");
         std::fs::create_dir(&path).expect("create repo dir");
@@ -422,7 +422,7 @@ impl TestRepo {
     /// identity, its own empty global config, and `origin` pointing at `remote`.
     pub fn clone_from(remote: &TestRepo) -> Self {
         let root = tempfile::tempdir().expect("create temp dir");
-        let base = memegit_core::platform::canonical(root.path()).expect("canonicalize temp dir");
+        let base = perseus_core::platform::canonical(root.path()).expect("canonicalize temp dir");
         let path = base.join("repo");
         let global_config = base.join("gitconfig");
         let home = base.join("home");
@@ -474,7 +474,7 @@ impl TestRepo {
     pub fn runner_with_env(&self, extra: &[(&str, &str)]) -> (Arc<GitRunner>, Arc<OpLog>) {
         let env = self.clean_env_with(extra);
         let oplog = Arc::new(OpLog::new(|_| {}));
-        let git = memegit_core::platform::locate_git().expect("locate git");
+        let git = perseus_core::platform::locate_git().expect("locate git");
         let runner = GitRunner::new(git, EnvSource::fixed(env), oplog.clone(), None, None);
         (Arc::new(runner), oplog)
     }
@@ -693,14 +693,14 @@ fn walk(
 /// there is no `UndoTarget::Step`.
 pub async fn undo_newest(
     writer: &RepoWriter,
-) -> memegit_core::Result<memegit_core::steps::UndoDone> {
+) -> perseus_core::Result<perseus_core::steps::UndoDone> {
     match writer.steps().target {
-        memegit_core::steps::UndoTarget::Step { number, .. } => writer.undo_run(number).await,
+        perseus_core::steps::UndoTarget::Step { number, .. } => writer.undo_run(number).await,
         other => panic!("no step to undo: {other:?}"),
     }
 }
 
 /// `writer.steps().steps[0]` (the newest step).
-pub fn newest(writer: &RepoWriter) -> memegit_core::steps::StepInfo {
+pub fn newest(writer: &RepoWriter) -> perseus_core::steps::StepInfo {
     writer.steps().steps.into_iter().next().expect("a step")
 }

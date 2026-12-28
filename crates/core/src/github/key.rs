@@ -1,16 +1,17 @@
-//! The app's own SSH key pair: `memegit_ed25519` and `memegit_ed25519.pub` in a folder of
+//! The app's own SSH key pair: `perseus_ed25519` and `perseus_ed25519.pub` in a folder of
 //! the app's (next to its settings), the folder mode `0700`, the private key `0600`. Made
-//! by `/usr/bin/ssh-keygen -t ed25519` with no passphrase and the comment `memegit`;
+//! by `/usr/bin/ssh-keygen -t ed25519` with no passphrase and the comment `GitPerseus`;
 //! never made over an existing key.
 //!
-//! A new pair is made under pending names of its own (`memegit_ed25519.new.<pid>-<random>`
+//! A new pair is made under pending names of its own (`perseus_ed25519.new.<pid>-<random>`
 //! and that with `.pub`), unique to the run that makes it, and takes the key's names only
 //! by [`Pending::commit`], once GitHub has accepted its public half. Each file is linked
 //! into place by a call that fails when the name exists, never renamed over one: of two
 //! copies of the app committing at once, one wins and the other removes its own pending
 //! files only. So a file at the key's name is the app's record that a key was made and
-//! added: the runner offers that one and nothing else. A pending pair is never offered;
-//! nothing deletes a file this run did not create.
+//! added: the runner offers that one and nothing else. A pending pair is never offered.
+//! The pending files of another run are removed only when its process has ended (by
+//! [`carry`], before it carries memegit's key); a running process's are never touched.
 
 use std::path::{Path, PathBuf};
 
@@ -21,19 +22,30 @@ use crate::{CoreError, ErrorKind, Result};
 pub const KEY_FOLDER: &str = "ssh";
 
 /// The private key's file name; the public key adds `.pub`.
-pub const KEY_FILE: &str = "memegit_ed25519";
+pub const KEY_FILE: &str = "perseus_ed25519";
 
 /// The start of a pending pair's private key's file name; the run's own part follows.
-const PENDING_FILE: &str = "memegit_ed25519.new";
+const PENDING_FILE: &str = "perseus_ed25519.new";
 
 /// The key's comment.
-const COMMENT: &str = "memegit";
+const COMMENT: &str = "GitPerseus";
 
 /// The longest public key file read.
 const MAX_PUBLIC: u64 = 4096;
 
+/// The private key's file name the app used before its rename (memegit, up to 0.2.2); the
+/// public key added `.pub`. Read by [`carry`] only.
+pub const OLD_KEY_FILE: &str = "memegit_ed25519";
+
+/// The longest private key file [`carry`] reads: an ed25519 key in OpenSSH's format is
+/// under 500 bytes.
+const MAX_PRIVATE: u64 = 16 * 1024;
+
+/// How a private key file in OpenSSH's format starts.
+const PRIVATE_START: &[u8] = b"-----BEGIN OPENSSH PRIVATE KEY-----";
+
 /// Said when the key's private file is there already: a new key is never made over one.
-pub const EXISTS: &str = "memegit already has an SSH key. Remove it first to make a new one.";
+pub const EXISTS: &str = "GitPerseus already has an SSH key. Remove it first to make a new one.";
 
 /// Said when a key GitHub accepted could not be put in place: it is listed there, unused.
 /// The same sentence as the GitHub section's after a removal.
@@ -78,7 +90,7 @@ fn remove_file(path: &Path) -> std::io::Result<()> {
 /// the key may be listed on GitHub, and the file is the person's to delete.
 fn half_left(path: &Path) -> String {
     format!(
-        "Half of memegit's SSH key is left from before: {}, without its private key. \
+        "Half of GitPerseus's SSH key is left from before: {}, without its private key. \
          The key may still be listed on GitHub: github.com/settings/keys. Delete the file \
          to make a new key.",
         path.display()
@@ -88,7 +100,7 @@ fn half_left(path: &Path) -> String {
 /// Said of a file this run made and could not remove.
 fn leftover(path: &Path) -> String {
     format!(
-        "A leftover file could not be removed: {}. memegit does not use it; you can delete it.",
+        "A leftover file could not be removed: {}. GitPerseus does not use it; you can delete it.",
         path.display()
     )
 }
@@ -120,7 +132,7 @@ pub fn generate(dir: &Path) -> Result<(Pending, String)> {
         return Err(CoreError::new(ErrorKind::Busy, half_left(&public)));
     }
     os::private_folder(dir)
-        .map_err(|e| io("Could not create memegit's folder for its SSH key.", e))?;
+        .map_err(|e| io("Could not create GitPerseus's folder for its SSH key.", e))?;
     let own = own_pending_name()?;
     let pending = Pending {
         dir: dir.to_path_buf(),
@@ -141,7 +153,7 @@ pub fn generate(dir: &Path) -> Result<(Pending, String)> {
     }
 }
 
-/// This run's pending private key's file name: `memegit_ed25519.new.<pid>-<random>`.
+/// This run's pending private key's file name: `perseus_ed25519.new.<pid>-<random>`.
 fn own_pending_name() -> Result<String> {
     #[cfg(test)]
     if let Some(name) = tests::NEXT_PENDING.with(|n| n.borrow_mut().take()) {
@@ -164,12 +176,12 @@ impl Pending {
 
     /// Puts the pair in place as the key: the public half first, so the private key (what
     /// makes a key exist) arrives last. Each half is linked to the key's name by a call
-    /// that fails when the name exists: a file put there meanwhile, by another memegit for
+    /// that fails when the name exists: a file put there meanwhile, by another GitPerseus for
     /// one, is never replaced nor deleted. The pending names go once both are in place.
     /// Called once GitHub has accepted the key: a failure says it is listed there, and
     /// leaves nothing this run made, or names what it could not remove. With the key in
     /// place, a pending name that could not be removed is no failure: the answer is the
-    /// notice that names it (`memegit's new SSH key is in place. A leftover file could not
+    /// notice that names it (`GitPerseus's new SSH key is in place. A leftover file could not
     /// be removed: PATH. …`).
     pub fn commit(self) -> Result<Option<String>> {
         let (public, private) = (public_path(&self.dir), private_path(&self.dir));
@@ -185,7 +197,7 @@ impl Pending {
         if let Err(e) = placed {
             left.extend(self.discard().err().unwrap_or_default());
             let mut message =
-                format!("Could not put memegit's new SSH key in place. {STILL_LISTED}");
+                format!("Could not put GitPerseus's new SSH key in place. {STILL_LISTED}");
             for path in &left {
                 message.push(' ');
                 message.push_str(&leftover(path));
@@ -193,7 +205,7 @@ impl Pending {
             return Err(io(message, e));
         }
         Ok(self.discard().err().map(|left| {
-            let mut notice = String::from("memegit's new SSH key is in place.");
+            let mut notice = String::from("GitPerseus's new SSH key is in place.");
             for path in &left {
                 notice.push(' ');
                 notice.push_str(&leftover(path));
@@ -234,14 +246,153 @@ fn read_public(public: &Path) -> Result<String> {
     std::fs::File::open(public)
         .and_then(|f| f.take(MAX_PUBLIC).read_to_string(&mut text))
         .map_err(|e| io("Could not read the new public key.", e))?;
-    let line = text.trim().to_string();
-    if !line.starts_with("ssh-ed25519 ") || line.contains(['\n', '\r']) {
-        return Err(CoreError::new(
+    public_line(&text).ok_or_else(|| {
+        CoreError::new(
             ErrorKind::Internal,
-            "ssh-keygen made a public key memegit does not recognise.",
-        ));
+            "ssh-keygen made a public key GitPerseus does not recognise.",
+        )
+    })
+}
+
+/// `text` as a public key's one line, without the spaces around it, when it is one line
+/// of an ed25519 key.
+fn public_line(text: &str) -> Option<String> {
+    let line = text.trim();
+    (line.starts_with("ssh-ed25519 ") && !line.contains(['\n', '\r'])).then(|| line.to_string())
+}
+
+/// Carries over the key pair the app made before its rename: `memegit_ed25519` and its
+/// `.pub` in `old_dir` (memegit's key folder) become this app's pair in `new_dir`, as
+/// [`generate`] and [`Pending::commit`] would place a new one (folder `0700`, files `0600`
+/// written for this user alone, the private half placed last), so a key the person added
+/// to GitHub keeps working for SSH remotes. `old_dir` must hold no link in its path (the
+/// caller gives it under a canonical parent).
+///
+/// `Ok(false)`, touching nothing of the key: no old private key; an old pair that fails a
+/// check (each half a regular file reached without following a link, so an old folder or
+/// file that is a link is refused; the private half at most [`MAX_PRIVATE`] bytes and in
+/// OpenSSH's format; the public half at most [`MAX_PUBLIC`] bytes and one ed25519 line, as
+/// a new key's public half is checked); and a file at either of the key's names in
+/// `new_dir` (a key made or carried already, or half of one) once what an interrupted carry
+/// left is cleared ([`clear_interrupted`]). `Ok(true)` once carried. Both files are on the
+/// disk before they take the key's names, and the names before `Ok(true)`, so a power loss
+/// never leaves a cut key in place. The old pair is never changed. The private key's bytes
+/// are never logged nor returned. An error only when writing the new pair failed; nothing
+/// of it is left then.
+pub fn carry(old_dir: &Path, new_dir: &Path) -> Result<bool> {
+    let Some(private) = read_old(&old_dir.join(OLD_KEY_FILE), MAX_PRIVATE) else {
+        return Ok(false);
+    };
+    if !private.starts_with(PRIVATE_START) {
+        return Ok(false);
     }
-    Ok(line)
+    let public = read_old(&old_dir.join(format!("{OLD_KEY_FILE}.pub")), MAX_PUBLIC);
+    let Some(line) =
+        public.and_then(|p| String::from_utf8(p).ok().as_deref().and_then(public_line))
+    else {
+        return Ok(false);
+    };
+    let public = format!("{line}\n");
+    clear_interrupted(new_dir, public.as_bytes());
+    let taken = |p: PathBuf| std::fs::symlink_metadata(p).is_ok();
+    if taken(private_path(new_dir)) || taken(public_path(new_dir)) {
+        return Ok(false);
+    }
+    // The app's own folder may not exist yet at the first start under the new name.
+    new_dir
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| os::private_folder(new_dir))
+        .map_err(|e| io("Could not create GitPerseus's folder for its SSH key.", e))?;
+    let own = own_pending_name()?;
+    let pending = Pending {
+        dir: new_dir.to_path_buf(),
+        private: new_dir.join(&own),
+        public: new_dir.join(format!("{own}.pub")),
+    };
+    let written = crate::platform::write_private_file(&pending.private, &private)
+        .and_then(|()| crate::platform::write_private_file(&pending.public, public.as_bytes()))
+        .and_then(|()| sync_file(&pending.private))
+        .and_then(|()| sync_file(&pending.public));
+    if let Err(e) = written {
+        let _ = pending.discard();
+        return Err(io("Could not carry over the SSH key.", e));
+    }
+    pending.commit()?;
+    // The new names on the disk before the caller marks the carry done; a failure here
+    // leaves a key in place that the system writes in its own time.
+    let _ = sync_folder(new_dir);
+    Ok(true)
+}
+
+/// Removes what a carry stopped by a crash or a power loss left in `new_dir`, so the next
+/// start carries the key again: pending files of a process that has ended, a carry's or a
+/// key generation's (`perseus_ed25519.new.<pid>-<n>`, with `.pub`, or Windows'
+/// `.owner-only`; regular files only), and the key's public half alone (no private half, not even a link) when its bytes
+/// are exactly `public`, the line this carry writes. A public half with other bytes, a
+/// running process's pending files, links and other names are kept. Nothing is removed
+/// unless `new_dir` is a folder and not a link (checked without following it; its parent is
+/// the app's own folder, which the caller gives). Errors are ignored.
+fn clear_interrupted(new_dir: &Path, public: &[u8]) {
+    if !std::fs::symlink_metadata(new_dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(new_dir) else {
+        return;
+    };
+    let prefix = format!("{PENDING_FILE}.");
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let pid = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(&prefix))
+            .and_then(|rest| rest.split_once('-'))
+            .and_then(|(pid, _)| pid.parse::<u32>().ok());
+        let regular = entry.file_type().is_ok_and(|t| t.is_file());
+        if let Some(pid) = pid
+            && regular
+            && !crate::platform::process_alive(pid)
+        {
+            let _ = remove_file(&entry.path());
+        }
+    }
+    let lone = std::fs::symlink_metadata(private_path(new_dir)).is_err();
+    let path = public_path(new_dir);
+    if lone && read_old(&path, MAX_PUBLIC).is_some_and(|bytes| bytes == public) {
+        let _ = remove_file(&path);
+    }
+}
+
+/// Makes the bytes of `path`, a file this run wrote, reach the disk.
+fn sync_file(path: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .sync_all()
+}
+
+/// Makes the names in the folder `dir` reach the disk. Unix only: Windows offers no handle
+/// on a folder to flush, and NTFS journals its names itself.
+fn sync_folder(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// The bytes of the regular file at `path`, opened without following a link anywhere in
+/// it; `None` when it is missing, not a regular file, over `max` bytes, or unreadable.
+fn read_old(path: &Path, max: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = crate::platform::open_no_follow(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > max {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(max + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= max).then_some(bytes)
 }
 
 /// The key's SHA-256 fingerprint (`SHA256:…`); `None` when there is no key.
@@ -256,14 +407,14 @@ pub fn fingerprint(dir: &Path) -> Result<Option<String>> {
 /// pair of another run is never touched.
 pub fn remove(dir: &Path) -> Result<()> {
     for path in [private_path(dir), public_path(dir)] {
-        remove_file(&path).map_err(|e| io("Could not delete memegit's SSH key.", e))?;
+        remove_file(&path).map_err(|e| io("Could not delete GitPerseus's SSH key.", e))?;
     }
     Ok(())
 }
 
-/// The title the key gets on GitHub: `memegit (YYYY-MM-DD)`, today's local date.
+/// The title the key gets on GitHub: `GitPerseus (YYYY-MM-DD)`, today's local date.
 pub fn title() -> String {
-    format!("memegit ({})", os::local_date())
+    format!("GitPerseus ({})", os::local_date())
 }
 
 #[cfg(test)]
@@ -314,7 +465,7 @@ mod tests {
         let (_tmp, dir) = key_dir();
         let (pending, line) = generate(&dir).unwrap();
         assert!(line.starts_with("ssh-ed25519 "), "{line}");
-        assert!(line.ends_with(" memegit"), "{line}");
+        assert!(line.ends_with(" GitPerseus"), "{line}");
         #[cfg(unix)]
         assert_eq!(mode(&dir), 0o700);
         #[cfg(unix)]
@@ -458,7 +609,7 @@ mod tests {
         assert_eq!(
             err.message,
             format!(
-                "Half of memegit's SSH key is left from before: {}, without its private key. \
+                "Half of GitPerseus's SSH key is left from before: {}, without its private key. \
                  The key may still be listed on GitHub: github.com/settings/keys. Delete the \
                  file to make a new key.",
                 public_path(&dir).display()
@@ -496,7 +647,7 @@ mod tests {
     fn a_commit_never_replaces_nor_deletes_a_key_put_in_place_meanwhile() {
         let (_tmp, dir) = key_dir();
         let (pending, _) = generate(&dir).unwrap();
-        // Another memegit committed its own key in between.
+        // Another GitPerseus committed its own key in between.
         std::fs::write(private_path(&dir), "theirs").unwrap();
         let err = pending.commit().unwrap_err();
         assert!(err.message.ends_with(STILL_LISTED), "{}", err.message);
@@ -530,7 +681,7 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(
             err.message.contains(&format!(
-                "A leftover file could not be removed: {}. memegit does not use it; you can \
+                "A leftover file could not be removed: {}. GitPerseus does not use it; you can \
                  delete it.",
                 own.display()
             )),
@@ -559,8 +710,8 @@ mod tests {
         let notice = notice.unwrap().expect("a notice");
         assert!(
             notice.starts_with(&format!(
-                "memegit's new SSH key is in place. A leftover file could not be removed: {}. \
-                 memegit does not use it; you can delete it.",
+                "GitPerseus's new SSH key is in place. A leftover file could not be removed: {}. \
+                 GitPerseus does not use it; you can delete it.",
                 own.display()
             )),
             "{notice}"
@@ -598,7 +749,7 @@ mod tests {
     fn the_title_has_the_date() {
         let t = title();
         let date = t
-            .strip_prefix("memegit (")
+            .strip_prefix("GitPerseus (")
             .unwrap()
             .strip_suffix(')')
             .unwrap();
@@ -608,5 +759,208 @@ mod tests {
             [4, 2, 2],
             "{t}"
         );
+    }
+
+    // ---- the key of the app before its rename ----
+
+    /// Two folders, as the app's old and new key folders are, in a temporary folder whose
+    /// path holds no link (`carry` opens the old files without following any).
+    fn old_and_new() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = crate::platform::canonical(tmp.path()).unwrap();
+        let old = base.join("com.memegit.app").join("ssh");
+        let new = base.join("com.gitperseus.app").join("ssh");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        (tmp, old, new)
+    }
+
+    /// A pair as memegit 0.2.2 left it in `old`: made by ssh-keygen, under the old names.
+    fn old_pair(old: &Path) -> (Vec<u8>, Vec<u8>) {
+        made(old);
+        std::fs::rename(private_path(old), old.join(OLD_KEY_FILE)).unwrap();
+        std::fs::rename(public_path(old), old.join(format!("{OLD_KEY_FILE}.pub"))).unwrap();
+        (
+            std::fs::read(old.join(OLD_KEY_FILE)).unwrap(),
+            std::fs::read(old.join(format!("{OLD_KEY_FILE}.pub"))).unwrap(),
+        )
+    }
+
+    fn old_names() -> Vec<String> {
+        vec![OLD_KEY_FILE.to_string(), format!("{OLD_KEY_FILE}.pub")]
+    }
+
+    #[test]
+    fn the_old_apps_key_is_carried_once_and_left_where_it_was() {
+        let (_tmp, old, new) = old_and_new();
+        let (private, public) = old_pair(&old);
+        assert!(carry(&old, &new).unwrap());
+        assert_eq!(
+            names(&new),
+            [KEY_FILE.to_string(), format!("{KEY_FILE}.pub")]
+        );
+        assert_eq!(std::fs::read(private_path(&new)).unwrap(), private);
+        assert_eq!(
+            std::fs::read_to_string(public_path(&new)).unwrap().trim(),
+            String::from_utf8(public.clone()).unwrap().trim()
+        );
+        #[cfg(unix)]
+        {
+            assert_eq!(mode(&new), 0o700);
+            assert_eq!(mode(&private_path(&new)), 0o600);
+        }
+        assert!(exists(&new));
+        assert!(fingerprint(&new).unwrap().unwrap().starts_with("SHA256:"));
+        // The old pair is untouched, and a second carry changes nothing.
+        assert_eq!(names(&old), old_names());
+        assert_eq!(std::fs::read(old.join(OLD_KEY_FILE)).unwrap(), private);
+        assert!(!carry(&old, &new).unwrap());
+        assert_eq!(std::fs::read(private_path(&new)).unwrap(), private);
+    }
+
+    #[test]
+    fn nothing_is_carried_over_a_key_of_the_new_name() {
+        let (_tmp, old, new) = old_and_new();
+        old_pair(&old);
+        made(&new);
+        let before = std::fs::read(private_path(&new)).unwrap();
+        assert!(!carry(&old, &new).unwrap());
+        assert_eq!(std::fs::read(private_path(&new)).unwrap(), before);
+        // A public half alone at the new name stops it too.
+        std::fs::remove_file(private_path(&new)).unwrap();
+        assert!(!carry(&old, &new).unwrap());
+        assert_eq!(names(&new), [format!("{KEY_FILE}.pub")]);
+    }
+
+    #[test]
+    fn no_old_key_carries_nothing() {
+        let (_tmp, old, new) = old_and_new();
+        assert!(!carry(&old, &new).unwrap());
+        assert!(!new.exists());
+    }
+
+    /// An old pair that the checks refuse is not carried, and nothing is left at the new name.
+    #[test]
+    fn an_old_key_that_fails_a_check_is_not_carried() {
+        type Spoil = fn(&Path);
+        let cases: [(&str, Spoil); 5] = [
+            ("no public half", |old| {
+                std::fs::remove_file(old.join(format!("{OLD_KEY_FILE}.pub"))).unwrap()
+            }),
+            ("a public half that is not ed25519", |old| {
+                std::fs::write(old.join(format!("{OLD_KEY_FILE}.pub")), "ssh-rsa AAAA x\n").unwrap()
+            }),
+            ("a public half of two lines", |old| {
+                std::fs::write(
+                    old.join(format!("{OLD_KEY_FILE}.pub")),
+                    "ssh-ed25519 AAAA x\nssh-ed25519 BBBB y\n",
+                )
+                .unwrap()
+            }),
+            ("a private half that is not a key", |old| {
+                std::fs::write(old.join(OLD_KEY_FILE), "not a key\n").unwrap()
+            }),
+            ("a private half too large", |old| {
+                let mut big = b"-----BEGIN OPENSSH PRIVATE KEY-----\n".to_vec();
+                big.resize(MAX_PRIVATE as usize + 1, b'A');
+                std::fs::write(old.join(OLD_KEY_FILE), big).unwrap()
+            }),
+        ];
+        for (why, spoil) in cases {
+            let (_tmp, old, new) = old_and_new();
+            old_pair(&old);
+            spoil(&old);
+            assert!(!carry(&old, &new).unwrap(), "{why}");
+            assert!(!new.exists() || names(&new).is_empty(), "{why}");
+        }
+    }
+
+    /// A link at either old name, or at the old folder, is never followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_old_folder_is_not_followed() {
+        let (tmp, old, new) = old_and_new();
+        let elsewhere = crate::platform::canonical(tmp.path())
+            .unwrap()
+            .join("elsewhere");
+        old_pair(&elsewhere);
+        // The old folder is a link to a folder holding a pair.
+        std::os::unix::fs::symlink(&elsewhere, &old).unwrap();
+        assert!(!carry(&old, &new).unwrap());
+        assert!(!new.exists());
+        // Each half a link to the real file.
+        std::fs::remove_file(&old).unwrap();
+        std::fs::create_dir(&old).unwrap();
+        for name in old_names() {
+            std::os::unix::fs::symlink(elsewhere.join(&name), old.join(&name)).unwrap();
+        }
+        assert!(!carry(&old, &new).unwrap());
+        assert!(!new.exists() || names(&new).is_empty());
+    }
+
+    /// A process id that is not running: a child that has ended and been reaped.
+    #[cfg(unix)]
+    fn dead_pid() -> u32 {
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    }
+
+    /// A carry stopped by a crash or a power loss: the pending copies of a process that has
+    /// ended, and the public half it had put in place without the private one. The next
+    /// start removes them and carries the pair.
+    #[cfg(unix)]
+    #[test]
+    fn what_an_interrupted_carry_left_is_cleared_and_the_key_carried() {
+        let (_tmp, old, new) = old_and_new();
+        let (private, public) = old_pair(&old);
+        std::fs::create_dir_all(&new).unwrap();
+        let pending = format!("{PENDING_FILE}.{}-17", dead_pid());
+        std::fs::write(new.join(&pending), &private).unwrap();
+        std::fs::write(new.join(format!("{pending}.pub")), &public).unwrap();
+        std::fs::write(public_path(&new), &public).unwrap();
+        assert!(carry(&old, &new).unwrap());
+        assert_eq!(
+            names(&new),
+            [KEY_FILE.to_string(), format!("{KEY_FILE}.pub")]
+        );
+        assert_eq!(std::fs::read(private_path(&new)).unwrap(), private);
+    }
+
+    /// Only what a carry wrote is cleared: a public half that is not the old key's, the
+    /// pending files of a process still running, and a file of another name stay.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_carry_did_not_leave_is_kept() {
+        let (_tmp, old, new) = old_and_new();
+        old_pair(&old);
+        std::fs::create_dir_all(&new).unwrap();
+        let live = format!("{PENDING_FILE}.{}-17", std::process::id());
+        std::fs::write(new.join(&live), "x").unwrap();
+        std::fs::write(new.join("notes.txt"), "x").unwrap();
+        std::fs::write(public_path(&new), "ssh-ed25519 AAAAother GitPerseus\n").unwrap();
+        assert!(!carry(&old, &new).unwrap());
+        let mut kept = vec![format!("{KEY_FILE}.pub"), live, "notes.txt".to_string()];
+        kept.sort();
+        assert_eq!(names(&new), kept);
+    }
+
+    /// The cleanup never runs through a link: with the key folder a link to another folder,
+    /// a file there with the pending name of an ended process stays.
+    #[cfg(unix)]
+    #[test]
+    fn the_cleanup_does_not_follow_a_linked_key_folder() {
+        let (tmp, old, new) = old_and_new();
+        old_pair(&old);
+        let elsewhere = crate::platform::canonical(tmp.path())
+            .unwrap()
+            .join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let pending = format!("{PENDING_FILE}.{}-17", dead_pid());
+        std::fs::write(elsewhere.join(&pending), "x").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &new).unwrap();
+        let _ = carry(&old, &new);
+        assert_eq!(names(&elsewhere), [pending]);
     }
 }

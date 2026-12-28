@@ -1,6 +1,6 @@
 # Reference
 
-These pages list what crosses between memegit's parts and what it keeps: the commands
+These pages list what crosses between GitPerseus's parts and what it keeps: the commands
 the interface can call, the events the command layer sends back, the settings file, the Git
 configuration keys and the environment of the Git processes it starts, and the keys and mouse
 gestures the interface handles. Each list was built from a search of the code; the pages under

@@ -1,13 +1,13 @@
 /**
  * What the interface shows of an access finding: a network run on a GitHub remote failed
- * and the core found memegit's sign-in cannot reach the repository (`CoreError.access`).
+ * and the core found GitPerseus's sign-in cannot reach the repository (`CoreError.access`).
  *
  * - The failed run's notices (`accessNotices`), one per remote with a finding: the finding's
  *   headline in place of Git's line, then its reason and Git's own words as the detail,
  *   and the finding's button (`accessAction`), which asks the core to open the page for
  *   that finding on that remote: the interface never sends an address, the core builds it
  *   from its own mark. A read-only finding also offers `Grant access on GitHub` (GitHub may
- *   answer so for an organisation that has not approved memegit). A button whose finding
+ *   answer so for an organisation that has not approved GitPerseus). A button whose finding
  *   is gone says so (`accessGone`) and opens nothing.
  * - The marks: per tab, one per remote with a finding, as the core sends them
  *   (`GithubAccessChanged`, listened to from the start, `startAccessMarks`). In memory only;
@@ -80,7 +80,7 @@ export function openAccessPage(note: AccessNote, onError: (e: CoreError) => void
   );
 }
 
-/** Asks the core to open memegit's access page on GitHub; a refusal is told to `onError`. */
+/** Asks the core to open GitPerseus's access page on GitHub; a refusal is told to `onError`. */
 export function openAppAccess(onError: (e: CoreError) => void): void {
   commands.githubAppAccessOpen().then(
     () => {},
@@ -93,7 +93,7 @@ export function accessAction(note: AccessNote, onError: (e: CoreError) => void):
   return { label: accessButton(note.finding), repoId: note.tab, run: () => openAccessPage(note, onError) };
 }
 
-/** `Grant access on GitHub` beside a read-only finding's `Open on GitHub`: memegit's access page. */
+/** `Grant access on GitHub` beside a read-only finding's `Open on GitHub`: GitPerseus's access page. */
 export function grantAction(note: AccessNote, onError: (e: CoreError) => void): NoticeAction {
   return { label: GRANT_ACCESS, repoId: note.tab, run: () => openAppAccess(onError) };
 }

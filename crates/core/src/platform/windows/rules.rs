@@ -822,8 +822,10 @@ mod tests {
     #[test]
     fn a_shell_word_path_uses_forward_slashes() {
         assert_eq!(
-            super::forward_slashes(r"C:\Users\a\AppData\Local\com.memegit.app\ssh\memegit_ed25519"),
-            "C:/Users/a/AppData/Local/com.memegit.app/ssh/memegit_ed25519"
+            super::forward_slashes(
+                r"C:\Users\a\AppData\Local\com.gitperseus.app\ssh\perseus_ed25519"
+            ),
+            "C:/Users/a/AppData/Local/com.gitperseus.app/ssh/perseus_ed25519"
         );
         assert_eq!(super::forward_slashes("already/plain"), "already/plain");
     }

@@ -1,4 +1,4 @@
-//! Measurement mode: `memegit --measure <out.json> [--repo <path>] [--scroll] [--stage]
+//! Measurement mode: `perseus --measure <out.json> [--repo <path>] [--scroll] [--stage]
 //! [--commits <n>]`.
 //!
 //! The app records how long launch takes (process creation to the first presented
@@ -294,7 +294,7 @@ impl Measurement {
             return Outcome::Continue;
         };
         if let Err(e) = write(&self.args.out, &state.0) {
-            eprintln!("memegit: could not write {}: {e}", self.args.out.display());
+            eprintln!("perseus: could not write {}: {e}", self.args.out.display());
         }
         state.1 = true;
         if self.args.stay_open {

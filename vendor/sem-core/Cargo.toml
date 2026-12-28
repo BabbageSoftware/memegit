@@ -48,7 +48,7 @@ disk-cache = [
     "git",
 ]
 git = ["dep:git2"]
-# memegit: the on-disk facts store's CBOR (`parser/facts_store.rs`); off in memegit.
+# perseus: the on-disk facts store's CBOR (`parser/facts_store.rs`); off in GitPerseus.
 facts-store = ["dep:ciborium"]
 grammar-all = [
     "grammar-core",
@@ -142,7 +142,7 @@ topology = [
 ]
 wasm = []
 
-# memegit: with the core grammars only (change 1 in vendor/README.md) the other
+# perseus: with the core grammars only (change 1 in vendor/README.md) the other
 # languages' tables are never used; silence those warnings rather than edit the
 # sources. Not in the published manifest.
 [lints.rust]
@@ -276,7 +276,7 @@ name = "parse_profile"
 path = "benches/parse_profile.rs"
 harness = false
 
-# memegit: optional, behind `facts-store` (off): only the on-disk facts store uses it.
+# perseus: optional, behind `facts-store` (off): only the on-disk facts store uses it.
 [dependencies.ciborium]
 version = "0.2"
 optional = true

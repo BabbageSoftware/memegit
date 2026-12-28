@@ -8,10 +8,10 @@
 //! `undo_drop` takes an `op_id` too; it runs no Git command, so a cancel stops it only
 //! while it waits for the write turn.
 
-use memegit_core::steps::{Cover, CoverRequest, StepList, UndoDone, UndoPlan};
-use memegit_core::watch::ChangeScope;
-use memegit_core::write::RepoWriter;
-use memegit_core::{CoreError, ErrorKind};
+use perseus_core::steps::{Cover, CoverRequest, StepList, UndoDone, UndoPlan};
+use perseus_core::watch::ChangeScope;
+use perseus_core::write::RepoWriter;
+use perseus_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
 use crate::events::repo_changed;

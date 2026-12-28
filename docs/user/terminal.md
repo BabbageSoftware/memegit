@@ -2,7 +2,7 @@
 
 Each repository tab has its own terminal.
 It runs your login shell in the repository's folder, so you can type any Git command without
-leaving memegit.
+leaving GitPerseus.
 
 ## Show the terminal
 
@@ -18,7 +18,7 @@ It starts as a login shell, in the repository's folder.
 
 While the terminal has the focus, the keys go to the shell, including Control-C, Escape, Tab and
 the arrows.
-On macOS, memegit keeps only two ⌘ combinations from the shell:
+On macOS, GitPerseus keeps only two ⌘ combinations from the shell:
 
 - ⌘ Esc leaves the terminal and moves the focus to its panel.
 - ⌘K opens the [command palette](command-palette.md).
@@ -45,7 +45,7 @@ included, except four Control-Shift keys:
 - Control-Shift-C copies what you selected in the terminal.
 - Control-Shift-V, or Shift-Insert, pastes: the text reaches the shell as if you typed it.
 
-memegit is not released for Windows or Linux yet.
+GitPerseus is not released for Windows or Linux yet.
 
 ## Hide it and come back
 
@@ -59,16 +59,16 @@ Showing the terminal in one tab never starts a shell in another.
 
 When you leave the shell, for example with `exit`, the panel says "The shell has exited."
 Choose **Start a new session** for a new shell.
-memegit never starts a new shell by itself.
+GitPerseus never starts a new shell by itself.
 
 Closing a tab ends its shell and the jobs running in it.
 If the shell is still running, closing the tab asks first: "the terminal's shell, and any program
 running in it, is ended".
-Quitting memegit ends every shell.
+Quitting GitPerseus ends every shell.
 
 ## Changes you make in the terminal
 
-memegit notices the changes that Git commands make in the terminal.
+GitPerseus notices the changes that Git commands make in the terminal.
 The graph and the working changes follow them.
 
 Commands you type in the terminal are not steps: ⌘Z does not undo them, and they are not in the

@@ -155,7 +155,7 @@ counts() {
 # only when both halves passed.
 run_check() {
   local web_fn="$1" rust_fn="$2" start web_status rust_status half
-  logs="$(mktemp -d "$log_base/memegit-check.XXXXXX")" || return 1
+  logs="$(mktemp -d "$log_base/perseus-check.XXXXXX")" || return 1
   : >"$logs/web.log"
   : >"$logs/rust.log"
   start=$(now)
@@ -256,7 +256,7 @@ interrupt_check() {
 self_test() {
   local out status fails=0
   # The stub runs' logs go in a directory of the self-test's own, removed at the end.
-  log_base="$(mktemp -d "$log_base/memegit-check-self.XXXXXX")" || exit 1
+  log_base="$(mktemp -d "$log_base/perseus-check-self.XXXXXX")" || exit 1
   fail() {
     echo "self-test FAIL: $1" >&2
     fails=$((fails + 1))

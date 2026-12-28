@@ -2,8 +2,8 @@
 //! significant first. The list lives in the app's settings, never in the repository, and
 //! is shared by every worktree of a repository.
 
-use memegit_core::CoreError;
-use memegit_core::watch::ChangeScope;
+use perseus_core::CoreError;
+use perseus_core::watch::ChangeScope;
 use tauri::AppHandle;
 
 use super::repo::off_main;
@@ -62,7 +62,7 @@ pub(crate) fn follow_rename(app: &AppHandle, state: &AppState, id: RepoId, from:
             }
         }
         Err(e) => eprintln!(
-            "memegit: could not keep the renamed branch's place in the priority list: {}",
+            "perseus: could not keep the renamed branch's place in the priority list: {}",
             e.message
         ),
     }

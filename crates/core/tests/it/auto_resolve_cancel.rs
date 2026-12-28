@@ -5,12 +5,12 @@
 use std::path::PathBuf;
 
 use crate::common::{self, TestRepo};
-use memegit_core::resolve::ops::auto_resolved;
-use memegit_core::resolve::ops::hooks::{self, CancelAt};
-use memegit_core::resolve::{
+use perseus_core::resolve::ops::auto_resolved;
+use perseus_core::resolve::ops::hooks::{self, CancelAt};
+use perseus_core::resolve::{
     AutoAccept, AutoOutcome, AutoResolveRun, LeftReason, NotTried, PutBack,
 };
-use memegit_core::write::{CancelToken, FastForward, OpOutcome, cancellable};
+use perseus_core::write::{CancelToken, FastForward, OpOutcome, cancellable};
 
 fn fixture(case: &str, file: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -47,7 +47,7 @@ async fn merged(paths: &[&str]) -> TestRepo {
 }
 
 fn store(repo: &TestRepo) -> PathBuf {
-    repo.path().join(".git/memegit/auto-resolve")
+    repo.path().join(".git/perseus/auto-resolve")
 }
 
 const CANCELLED: AutoOutcome = AutoOutcome::NotTried {

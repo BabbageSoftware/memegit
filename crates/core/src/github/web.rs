@@ -1,6 +1,6 @@
-//! The addresses memegit opens on GitHub, and the addresses a
+//! The addresses GitPerseus opens on GitHub, and the addresses a
 //! remote is added with. A page is a [`GithubPage`]: a repository, a branch, a commit, a
-//! pull request, or a repository's pull request list; or one of two pages about memegit's
+//! pull request, or a repository's pull request list; or one of two pages about GitPerseus's
 //! access: the OAuth App's page under the person's settings (where each organisation is
 //! granted or asked for access) and an organisation's single sign-on page. [`GithubPage::address`] is the one
 //! builder of their addresses, and [`encode`] the one encoder (the pull request requests
@@ -137,7 +137,7 @@ fn is_sign_on_request(value: &str) -> bool {
     true
 }
 
-/// A page on GitHub memegit opens.
+/// A page on GitHub GitPerseus opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GithubPage {
     /// `https://github.com/OWNER/REPO`.
@@ -150,7 +150,7 @@ pub enum GithubPage {
     Pull(GithubRepo, u32),
     /// `…/pulls`: the repository's pull requests.
     Pulls(GithubRepo),
-    /// `https://github.com/settings/connections/applications/CLIENT_ID`: memegit's OAuth
+    /// `https://github.com/settings/connections/applications/CLIENT_ID`: GitPerseus's OAuth
     /// App under the person's settings, where each organisation has a Grant or Request
     /// button. The client id is the app's own ([`GITHUB_CLIENT_ID`]), never another.
     AppAccess,
@@ -167,7 +167,7 @@ pub enum GithubPage {
 
 impl GithubPage {
     /// The repository a page of a repository belongs to; `None` for the two pages about
-    /// memegit's access.
+    /// GitPerseus's access.
     fn repo(&self) -> Option<&GithubRepo> {
         match self {
             GithubPage::Repo(r)
@@ -292,7 +292,7 @@ impl GithubPage {
 /// url=ADDRESS`) only when it parses as exactly
 /// `https://github.com/orgs/ORG/sso?authorization_request=VALUE` ([`GithubPage::parse`])
 /// with `ORG` equal to `owner`, ASCII letter case aside; else the plain
-/// `https://github.com/orgs/OWNER/sso`. `None` when not even that is a page memegit builds
+/// `https://github.com/orgs/OWNER/sso`. `None` when not even that is a page GitPerseus builds
 /// (an owner not of a login's shape). Nothing of the header is kept but what passed, and
 /// none of it is shown or logged.
 pub fn sign_on_page(header: Option<&str>, owner: &str) -> Option<GithubPage> {

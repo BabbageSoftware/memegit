@@ -119,7 +119,7 @@ export const REFUSED = "GitHub refused the pull request.";
 export const SIGN_IN_AGAIN = "Sign in to GitHub again.";
 /** GitHub forbade it: an organization's approval or the account's access. */
 export const NOT_ALLOWED =
-  "GitHub did not allow this. The repository's organization may need to approve memegit, or your account may not have access.";
+  "GitHub did not allow this. The repository's organization may need to approve GitPerseus, or your account may not have access.";
 /** GitHub's rate limit. */
 export const RATE_LIMITED = "GitHub's request limit is reached. Try again later.";
 /** GitHub could not be reached. */

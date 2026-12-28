@@ -1,4 +1,4 @@
-//! The one form of prompt pipe name memegit makes and accepts on Windows: `\\.\pipe\` (a
+//! The one form of prompt pipe name GitPerseus makes and accepts on Windows: `\\.\pipe\` (a
 //! pipe on this computer, never another computer's `\\server\pipe\…`) followed by ASCII
 //! letters, digits, `-` and `_` only, so no `.`, `..`, separator, space or other character
 //! can make Windows read the name as another path. Pure text, so it is the same rule on every

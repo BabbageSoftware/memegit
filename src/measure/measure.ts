@@ -1,5 +1,5 @@
 /**
- * The interface's half of measurement mode (`memegit --measure`). Each mark is sent
+ * The interface's half of measurement mode (`perseus --measure`). Each mark is sent
  * only after a frame has really been presented; the core records the time and, when
  * not in measurement mode, ignores the mark.
  *

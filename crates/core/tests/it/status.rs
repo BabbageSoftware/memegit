@@ -2,12 +2,12 @@
 //! `gix` implementations agree, so the benchmark compares two correct answers.
 
 use crate::common::TestRepo;
-use memegit_core::platform::locate_git;
-use memegit_core::read::commits::{ChangeKind, FileChange};
-use memegit_core::read::status::{self, OpKind, Status};
+use perseus_core::platform::locate_git;
+use perseus_core::read::commits::{ChangeKind, FileChange};
+use perseus_core::read::status::{self, OpKind, Status};
 
 /// The status of `t` from both implementations, which must agree with each other and
-/// with the one memegit ships.
+/// with the one GitPerseus ships.
 fn status_of(t: &TestRepo) -> Status {
     let repo = t.repo();
     let by_git = crate::common::status_by_git(t).expect("git status");
@@ -575,12 +575,12 @@ fn the_in_process_read_would_run_a_configured_filter_and_fail_without_its_progra
     status::status_with_gix(&t.repo()).unwrap();
     assert!(marker.exists(), "gix ran the filter's program");
 
-    let t = filtered("memegit-no-such-filter-program clean", true);
+    let t = filtered("perseus-no-such-filter-program clean", true);
     let err = status::status_with_gix(&t.repo()).unwrap_err();
     assert!(
         err.detail
             .unwrap_or_default()
-            .contains("memegit-no-such-filter-program")
+            .contains("perseus-no-such-filter-program")
     );
 }
 
@@ -601,7 +601,7 @@ fn a_repository_with_a_filter_driver_is_read_by_git_with_the_runner_path() {
     let mut env = t.clean_env();
     let git = |env: std::collections::HashMap<String, String>| status::GitStatus {
         git: locate_git().unwrap(),
-        env: memegit_core::write::EnvSource::fixed(env),
+        env: perseus_core::write::EnvSource::fixed(env),
     };
     // Without the program on its PATH, Git cannot read it either: the PATH given is used.
     assert!(status::status(&repo, &git(env.clone())).is_err());
@@ -652,12 +652,12 @@ fn a_failed_git_status_shows_git_s_output_without_a_password_or_token() {
         "filter.probe.clean",
         bin.join("leaky").to_str().unwrap(),
     ]);
-    memegit_core::oplog::OpLog::new(|_| {}).add_redaction("b10-registered-token".into());
+    perseus_core::oplog::OpLog::new(|_| {}).add_redaction("b10-registered-token".into());
     let repo = t.repo();
     let env = t.clean_env();
     let routed = status::GitStatus {
         git: locate_git().unwrap(),
-        env: memegit_core::write::EnvSource::fixed(env),
+        env: perseus_core::write::EnvSource::fixed(env),
     };
     for err in [
         crate::common::status_by_git(&t).unwrap_err(),

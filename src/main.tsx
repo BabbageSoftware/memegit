@@ -47,7 +47,7 @@ loadPreviews(notifyError);
 // first frame on).
 startAutoFetch((e) => notifyError(toCoreError(e)));
 
-// The remotes memegit's GitHub sign-in cannot reach, as the core finds them after a failed
+// The remotes GitPerseus's GitHub sign-in cannot reach, as the core finds them after a failed
 // run: the side panel marks them.
 startAccessMarks((e) => notifyError(toCoreError(e)));
 

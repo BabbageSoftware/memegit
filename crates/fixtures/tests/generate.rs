@@ -1,4 +1,4 @@
-//! Runs the real `memegit-fixtures` binary at small sizes and checks the
+//! Runs the real `perseus-fixtures` binary at small sizes and checks the
 //! repositories it writes with `git`.
 
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ impl TempDir {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let path =
-            std::env::temp_dir().join(format!("memegit-fixtures-test-{}-{n}", std::process::id()));
+            std::env::temp_dir().join(format!("perseus-fixtures-test-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         TempDir(path)
@@ -31,13 +31,13 @@ impl Drop for TempDir {
 }
 
 fn fixtures(args: &[&str]) -> Output {
-    let output = Command::new(env!("CARGO_BIN_EXE_memegit-fixtures"))
+    let output = Command::new(env!("CARGO_BIN_EXE_perseus-fixtures"))
         .args(args)
         .output()
         .unwrap();
     assert!(
         output.status.success(),
-        "memegit-fixtures {args:?} failed: {}",
+        "perseus-fixtures {args:?} failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     output

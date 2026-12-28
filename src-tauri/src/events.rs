@@ -4,12 +4,12 @@
 //! Events go one way, and nothing here waits for one to arrive: a failed send is printed
 //! to standard error or ignored.
 
-use memegit_core::Repo;
-use memegit_core::graph::{GraphLen, GraphScope};
-use memegit_core::oplog::OpLogEntry;
-use memegit_core::prompt::PromptRequest;
-use memegit_core::watch::{self, ChangeScope, Watcher};
-use memegit_core::write::progress::Progress;
+use perseus_core::Repo;
+use perseus_core::graph::{GraphLen, GraphScope};
+use perseus_core::oplog::OpLogEntry;
+use perseus_core::prompt::PromptRequest;
+use perseus_core::watch::{self, ChangeScope, Watcher};
+use perseus_core::write::progress::Progress;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
@@ -91,9 +91,9 @@ pub struct StepsChanged {
 
 /// A step in repository `id` moved HEAD and left the submodules at `paths` checked out at
 /// another commit than the one HEAD now records, where HEAD's old commit recorded another
-/// one too: memegit never updates a submodule. Sent from `lib.rs`, at most once per write
+/// one too: GitPerseus never updates a submodule. Sent from `lib.rs`, at most once per write
 /// (a rebase that stops and is then finished is two), never with an empty list. The paths are the repository's own text. The interface says, as
-/// information: `Submodule PATH is not at the commit this branch records. memegit does not
+/// information: `Submodule PATH is not at the commit this branch records. GitPerseus does not
 /// update submodules: run "git submodule update" in the terminal.`, or for several `N
 /// submodules are not at the commits this branch records. …`.
 #[derive(Serialize, specta::Type, tauri_specta::Event, Clone, Debug)]
@@ -164,7 +164,7 @@ pub struct PromptWithdrawn {
 /// per working folder per app run (each worktree counts once); the run goes on as before.
 /// Carries nothing from Git or from the address. Relayed from the prompt hub in `lib.rs`.
 /// The interface says: `This repository's own Git settings change how it connects.
-/// memegit will not use your GitHub sign-in here.`
+/// GitPerseus will not use your GitHub sign-in here.`
 #[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
 pub struct GithubSignInBlocked {
     /// The tab whose run raised the notice.
@@ -192,7 +192,7 @@ pub struct GithubSignInNeeded {
 /// Sent before a foreground push to an eligible `https://github.com/…` address starts, at
 /// most once per working folder per app run; the push goes on as before. Carries nothing from
 /// Git or from the address. The interface says: `This repository runs its own program when
-/// you push. memegit will not use your GitHub sign-in for pushes here.` Relayed from the
+/// you push. GitPerseus will not use your GitHub sign-in for pushes here.` Relayed from the
 /// prompt hub in `lib.rs`.
 #[derive(serde::Serialize, Clone, specta::Type, tauri_specta::Event)]
 pub struct GithubSignInPushBlocked {
@@ -227,7 +227,7 @@ pub fn all() -> tauri_specta::Events {
 }
 
 /// The one place a change to repository `id` is handled, whether the file watcher saw it
-/// or a memegit write made it: write commands call this as soon as they finish, so the
+/// or a GitPerseus write made it: write commands call this as soon as they finish, so the
 /// interface refetches without waiting for the file system.
 pub fn repo_changed(app: &AppHandle, id: RepoId, scopes: Vec<ChangeScope>) {
     // A reference change replaces the graph: starting a store returns at once, and a
@@ -236,7 +236,7 @@ pub fn repo_changed(app: &AppHandle, id: RepoId, scopes: Vec<ChangeScope>) {
         state.repo_changed(id, &scopes);
     }
     if let Err(e) = (RepoChanged { id, scopes }).emit(app) {
-        eprintln!("memegit: could not send RepoChanged: {e}");
+        eprintln!("perseus: could not send RepoChanged: {e}");
     }
 }
 
@@ -261,13 +261,13 @@ fn repo_gone(app: &AppHandle, id: RepoId) {
         state.mark_gone(id);
     }
     if let Err(e) = (RepoGone { id }).emit(app) {
-        eprintln!("memegit: could not send RepoGone: {e}");
+        eprintln!("perseus: could not send RepoGone: {e}");
     }
 }
 
 /// Starts watching a repository that was just opened in a tab, reporting through
 /// [`repo_changed`] and [`RepoGone`].
-pub fn watcher_for(app: AppHandle) -> impl Fn(RepoId, &Repo) -> memegit_core::Result<Watcher> {
+pub fn watcher_for(app: AppHandle) -> impl Fn(RepoId, &Repo) -> perseus_core::Result<Watcher> {
     move |id, repo| {
         let (changed, gone) = (app.clone(), app.clone());
         watch::watch_with_gone(

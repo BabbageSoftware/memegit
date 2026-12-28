@@ -77,7 +77,7 @@ The chips above the graph choose the commits shown:
   email is the one set in Git as `user.email`, case ignored.
   Your older commits do not show.
 
-The chip belongs to the tab: each tab starts on **All**, and the choice is not kept when memegit
+The chip belongs to the tab: each tab starts on **All**, and the choice is not kept when GitPerseus
 quits.
 
 The [command palette](command-palette.md) has the same choices: "Graph: show all commits",

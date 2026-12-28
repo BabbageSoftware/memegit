@@ -16,7 +16,7 @@ use tokio::sync::watch;
 
 use crate::platform;
 
-/// How long the login shell may take before memegit uses the inherited environment.
+/// How long the login shell may take before GitPerseus uses the inherited environment.
 pub const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Variables that describe the lookup shell's own session, not the user's setup.
@@ -67,7 +67,7 @@ impl EnvSource {
     }
 
     /// Waits for the lookup. If it failed or the lookup thread was lost, the
-    /// environment memegit was started with.
+    /// environment GitPerseus was started with.
     pub async fn get(&self) -> Arc<HashMap<String, String>> {
         let mut rx = self.rx.clone();
         match rx.wait_for(Option::is_some).await {
@@ -111,7 +111,7 @@ impl EnvSource {
     ) -> EnvSource {
         let (tx, rx) = watch::channel(None);
         let thread = std::thread::Builder::new()
-            .name("memegit-shell-env".into())
+            .name("perseus-shell-env".into())
             .spawn(move || {
                 let resolved = match lookup() {
                     Ok(mut env) => {

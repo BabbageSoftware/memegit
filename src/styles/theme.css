@@ -2,7 +2,7 @@
 /* The vendored Rust crates are not interface code: their words make no classes. */
 @source not "../../vendor";
 
-/* Only memegit's own colours exist: Tailwind's palette is cleared and every
+/* Only GitPerseus's own colours exist: Tailwind's palette is cleared and every
    colour utility reads a variable set per theme below. */
 @theme inline {
   --color-*: initial;

@@ -2,7 +2,7 @@
 
 Git flow is a way of working with a production branch, a development branch, and short-lived
 feature, release and hotfix branches.
-memegit sets it up, starts these branches and finishes them, with its own steps.
+GitPerseus sets it up, starts these branches and finishes them, with its own steps.
 It never runs a separate git flow program.
 
 ## The Git flow menu

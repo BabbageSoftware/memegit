@@ -54,13 +54,13 @@ beforeEach(() => {
   });
   commands.stepsList.mockResolvedValue({
     steps: [],
-    target: { Step: { number: 5, title: "Stage a.txt", finish: false, first_command: "memegit puts the saved staging area in place" } },
+    target: { Step: { number: 5, title: "Stage a.txt", finish: false, first_command: "GitPerseus puts the saved staging area in place" } },
   });
   commands.undoPlan.mockResolvedValue({
     step: 5,
     title: "Undo: Stage a.txt",
     lines: [{ text: "Puts the staging area back as it was.", paths: [] }],
-    commands: ["memegit puts the saved staging area in place"],
+    commands: ["GitPerseus puts the saved staging area in place"],
     refusal: null,
   });
 });

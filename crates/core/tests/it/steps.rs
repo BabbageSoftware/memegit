@@ -6,15 +6,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::common::{TestRepo, newest};
-use memegit_core::read::status::OpKind;
-use memegit_core::steps::{
+use perseus_core::read::status::OpKind;
+use perseus_core::steps::{
     self, Block, CannotUndo, Cover, CoverRequest, StepKind, UndoPlan, UndoState, UndoTarget, Wait,
 };
-use memegit_core::write::progress::Progress;
-use memegit_core::write::{
+use perseus_core::write::progress::Progress;
+use perseus_core::write::{
     CancelToken, ConflictSide, FastForward, OpOutcome, RepoWriter, ResetMode,
 };
-use memegit_core::{ErrorKind, Repo};
+use perseus_core::{ErrorKind, Repo};
 
 fn ignore() -> impl Fn(Progress) + Send + 'static {
     |_| {}
@@ -225,7 +225,7 @@ async fn log_entries_carry_their_repository_step_and_main_command() {
     let before = oplog.list().len();
     // A command run outside a step.
     writer
-        .run(memegit_core::write::GitCmd::new(["rev-parse", "HEAD"]))
+        .run(perseus_core::write::GitCmd::new(["rev-parse", "HEAD"]))
         .await
         .unwrap();
     let helpers = &oplog.list()[before..];
@@ -786,6 +786,58 @@ async fn a_writer_keeps_its_copies_in_its_own_folder_and_removes_only_its_own() 
     );
 }
 
+/// The undo folder of the app before its rename (memegit, up to 0.2.2) is swept by the same
+/// rule: what an ended process left goes, a live process's folder stays, and nothing new is
+/// written there.
+#[tokio::test(flavor = "current_thread")]
+async fn the_old_apps_undo_folder_is_swept_by_the_same_rule() {
+    let repo = changed();
+    let git_dir = Repo::open_isolated(repo.path())
+        .unwrap()
+        .git_dir()
+        .to_path_buf();
+    let old = git_dir.join("memegit/undo");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("7-before.index"), b"old").unwrap();
+    let dead = format!("{}-0a0b0c", dead_pid());
+    std::fs::create_dir_all(old.join(&dead)).unwrap();
+    std::fs::write(old.join(&dead).join("1-before.index"), b"old").unwrap();
+    let live = format!("{}-ffffff", std::process::id());
+    std::fs::create_dir_all(old.join(&live)).unwrap();
+    std::fs::write(old.join(&live).join("1-before.index"), b"theirs").unwrap();
+
+    let (writer, _) = repo.writer();
+    assert_eq!(names_in(&old), BTreeSet::from([live.clone()]));
+    writer.stage(&paths(&["a.txt"])).await.unwrap();
+    assert_eq!(
+        writer.undo_folder().parent().unwrap(),
+        git_dir.join(steps::UNDO_DIR)
+    );
+    assert_eq!(names_in(&old), BTreeSet::from([live.clone()]));
+    assert_eq!(
+        std::fs::read(old.join(&live).join("1-before.index")).unwrap(),
+        b"theirs"
+    );
+}
+
+/// A link at the old undo folder's name is not followed: what it points at stays.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_link_at_the_old_undo_folder_is_not_followed() {
+    let repo = changed();
+    let git_dir = Repo::open_isolated(repo.path())
+        .unwrap()
+        .git_dir()
+        .to_path_buf();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let dead = format!("{}-0a0b0c", dead_pid());
+    std::fs::create_dir_all(elsewhere.path().join(&dead)).unwrap();
+    std::fs::create_dir_all(git_dir.join("memegit")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), git_dir.join("memegit/undo")).unwrap();
+    let (_writer, _) = repo.writer();
+    assert_eq!(names_in(elsewhere.path()), BTreeSet::from([dead]));
+}
+
 /// Two writers on one repository (two instances of the app, or a tab reopened while a
 /// command of the old one still runs): each undoes its own step.
 #[tokio::test(flavor = "current_thread")]
@@ -892,14 +944,14 @@ async fn the_listener_hears_every_change() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_before_record_refuses_a_promised_discard_and_changes_nothing() {
     let repo = changed();
-    let memegit = Repo::open_isolated(repo.path())
+    let perseus = Repo::open_isolated(repo.path())
         .unwrap()
         .git_dir()
-        .join("memegit");
-    std::fs::create_dir_all(&memegit).unwrap();
-    std::fs::write(memegit.join("undo"), b"in the way").unwrap();
+        .join("perseus");
+    std::fs::create_dir_all(&perseus).unwrap();
+    std::fs::write(perseus.join("undo"), b"in the way").unwrap();
     let (writer, _) = repo.writer();
-    let request = memegit_core::steps::CoverRequest::Discard {
+    let request = perseus_core::steps::CoverRequest::Discard {
         paths: paths(&["a.txt"]),
     };
     assert!(writer.undo_cover(request).await.unwrap().undoable);
@@ -908,7 +960,7 @@ async fn a_failed_before_record_refuses_a_promised_discard_and_changes_nothing()
     assert_eq!(err.kind, ErrorKind::Io);
     assert!(
         err.message
-            .starts_with("memegit could not keep what undo needs, so nothing was changed."),
+            .starts_with("GitPerseus could not keep what undo needs, so nothing was changed."),
         "{err:?}"
     );
     assert!(err.detail.is_some());
@@ -919,12 +971,12 @@ async fn a_failed_before_record_refuses_a_promised_discard_and_changes_nothing()
 #[tokio::test(flavor = "current_thread")]
 async fn a_failed_before_record_lets_a_stage_go_ahead_and_the_step_cannot_be_undone() {
     let repo = changed();
-    let memegit = Repo::open_isolated(repo.path())
+    let perseus = Repo::open_isolated(repo.path())
         .unwrap()
         .git_dir()
-        .join("memegit");
-    std::fs::create_dir_all(&memegit).unwrap();
-    std::fs::write(memegit.join("undo"), b"in the way").unwrap();
+        .join("perseus");
+    std::fs::create_dir_all(&perseus).unwrap();
+    std::fs::write(perseus.join("undo"), b"in the way").unwrap();
     let (writer, _) = repo.writer();
     writer.stage(&paths(&["a.txt"])).await.unwrap();
     assert_eq!(repo.index_content("a.txt"), b"two\n");

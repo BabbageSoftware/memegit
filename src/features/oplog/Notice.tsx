@@ -18,7 +18,7 @@
  * A failure of the kind `SignInFailed` (the GitHub sign-in could not answer a run) always
  * offers `Connect…`, which opens the Connect dialog: that is what its sentence asks for. Any
  * other offer stays beside it (a clone's "Edit and try again…", so the address is not typed
- * again). A failure that carries an access finding (a GitHub remote memegit's sign-in cannot
+ * again). A failure that carries an access finding (a GitHub remote GitPerseus's sign-in cannot
  * reach, `github/access.ts`) is shown with the finding's headline, its reason and Git's own
  * words, and the finding's button first (`Connect…` or the caller's offer beside it).
  *
@@ -116,7 +116,7 @@ export function checkShellEnv(): Promise<void> {
     (reason) => {
       if (reason === null) return;
       startupNotice(
-        "memegit could not read your login shell’s environment, so Git commands run with the environment memegit was " +
+        "GitPerseus could not read your login shell’s environment, so Git commands run with the environment GitPerseus was " +
           "started with. Hooks, credential helpers and signing programs may not find their tools.",
         reason,
       );

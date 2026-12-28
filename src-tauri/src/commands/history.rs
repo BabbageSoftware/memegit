@@ -10,13 +10,13 @@
 //! for fetch): `op_cancel` then stops it, ending it as `Cancelled`. Without one the write
 //! cannot be cancelled.
 
-use memegit_core::read::forecast::ResetLook;
-use memegit_core::resolve::{AutoAccept, AutoResolveRun, AutoResolved, PutBack};
-use memegit_core::watch::ChangeScope;
-use memegit_core::write::rebase_interactive::RebasePlan;
-use memegit_core::write::reset_ops::{ResetDone, ResetPlan};
-use memegit_core::write::{ConflictSide, FastForward, MergeToolOutcome, OpOutcome, ResetMode};
-use memegit_core::{CoreError, ErrorKind};
+use perseus_core::read::forecast::ResetLook;
+use perseus_core::resolve::{AutoAccept, AutoResolveRun, AutoResolved, PutBack};
+use perseus_core::watch::ChangeScope;
+use perseus_core::write::rebase_interactive::RebasePlan;
+use perseus_core::write::reset_ops::{ResetDone, ResetPlan};
+use perseus_core::write::{ConflictSide, FastForward, MergeToolOutcome, OpOutcome, ResetMode};
+use perseus_core::{CoreError, ErrorKind};
 use tauri::{AppHandle, State};
 
 use crate::events::repo_changed;
@@ -295,7 +295,7 @@ async fn reset_look_in(state: &AppState, id: RepoId, oid: String) -> Result<Rese
     let repo = state.repo(id)?;
     let git = state.runner()?.git_status();
     super::off_thread("A repository read stopped unexpectedly.", move || {
-        memegit_core::read::forecast::reset_look(&repo, &git, &oid)
+        perseus_core::read::forecast::reset_look(&repo, &git, &oid)
     })
     .await
 }
@@ -545,7 +545,7 @@ pub async fn conflict_auto_resolved(
     id: RepoId,
 ) -> Result<Vec<AutoResolved>, CoreError> {
     let repo = state.repo(id)?;
-    tauri::async_runtime::spawn_blocking(move || memegit_core::resolve::ops::auto_resolved(&repo))
+    tauri::async_runtime::spawn_blocking(move || perseus_core::resolve::ops::auto_resolved(&repo))
         .await
         .map_err(|e| CoreError {
             kind: ErrorKind::Internal,
@@ -588,7 +588,7 @@ pub async fn file_read(
     path: String,
 ) -> Result<String, CoreError> {
     let repo = state.repo(id)?;
-    tauri::async_runtime::spawn_blocking(move || memegit_core::read::file_text(&repo, &path))
+    tauri::async_runtime::spawn_blocking(move || perseus_core::read::file_text(&repo, &path))
         .await
         .map_err(|e| CoreError {
             kind: ErrorKind::Internal,
@@ -608,9 +608,9 @@ pub async fn conflict_sides(
     state: State<'_, AppState>,
     id: RepoId,
     path: String,
-) -> Result<memegit_core::read::ConflictSides, CoreError> {
+) -> Result<perseus_core::read::ConflictSides, CoreError> {
     let repo = state.repo(id)?;
-    tauri::async_runtime::spawn_blocking(move || memegit_core::read::conflict_sides(&repo, &path))
+    tauri::async_runtime::spawn_blocking(move || perseus_core::read::conflict_sides(&repo, &path))
         .await
         .map_err(|e| CoreError {
             kind: ErrorKind::Internal,
@@ -650,7 +650,7 @@ pub async fn merge_tool_name(
     id: RepoId,
 ) -> Result<Option<String>, CoreError> {
     let repo = state.repo(id)?;
-    tauri::async_runtime::spawn_blocking(move || memegit_core::read::merge_tool(&repo))
+    tauri::async_runtime::spawn_blocking(move || perseus_core::read::merge_tool(&repo))
         .await
         .map_err(|e| CoreError {
             kind: ErrorKind::Internal,
@@ -723,13 +723,13 @@ mod tests {
         git(&dir, &["commit", "-q", "--allow-empty", "-m", "one"]);
         git(&dir, &["commit", "-q", "--allow-empty", "-m", "two"]);
         std::fs::write(dir.join("work.txt"), "work\n").unwrap();
-        let state = AppState::without_settings(memegit_core::platform::locate_git());
+        let state = AppState::without_settings(perseus_core::platform::locate_git());
         let env = crate::test_git::git_env_with(
             &dir,
             std::path::Path::new("/dev/null"),
             &crate::test_git::IDENTITY,
         );
-        state.start_writes(memegit_core::write::EnvSource::fixed(env), |_| {});
+        state.start_writes(perseus_core::write::EnvSource::fixed(env), |_| {});
         let id = state.open(&dir).unwrap().id;
         (root, dir, state, id, base)
     }
@@ -804,7 +804,7 @@ mod tests {
         };
         // Another branch than the one the question named: refused, nothing changed.
         let e = block_on(reset_to_in(&state, id, &base, &plan, ("other", &tip), None)).unwrap_err();
-        assert_eq!(e.message, memegit_core::write::reset_ops::NOT_THAT_BRANCH);
+        assert_eq!(e.message, perseus_core::write::reset_ops::NOT_THAT_BRANCH);
         let done = block_on(reset_to_in(&state, id, &base, &plan, ("main", &tip), None)).unwrap();
         // What was done, for the notice: not the look's count.
         assert_eq!(

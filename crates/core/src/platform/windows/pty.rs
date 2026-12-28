@@ -71,7 +71,7 @@ pub(in crate::platform) const EXIT_DRAIN_WAIT: Duration = Duration::from_millis(
 /// be started, the master is dropped here (the closure that held it is dropped).
 pub(in crate::platform) fn drop_master(master: Box<dyn portable_pty::MasterPty + Send>) {
     let _ = std::thread::Builder::new()
-        .name("memegit-term-close".into())
+        .name("perseus-term-close".into())
         .spawn(move || drop(master));
 }
 
@@ -231,7 +231,7 @@ impl PtyFd {
         });
         let pumped = slot.clone();
         std::thread::Builder::new()
-            .name("memegit-term-pump".into())
+            .name("perseus-term-pump".into())
             .spawn(move || pump(output, &pumped))?;
         self.slot = Some(slot.clone());
         Ok(slot)
@@ -517,7 +517,7 @@ mod tests {
             })
             .unwrap();
         let mut cmd = portable_pty::CommandBuilder::new("cmd.exe");
-        cmd.args(["/d", "/c", "echo memegit-pty-test"]);
+        cmd.args(["/d", "/c", "echo perseus-pty-test"]);
         let child = pair.slave.spawn_command(cmd).unwrap();
         drop(pair.slave);
         let mut reader = super::pty_reader_fd(&*pair.master).unwrap();
@@ -526,7 +526,7 @@ mod tests {
 
         let (mut seen, mut answered, mut buf) = (Vec::new(), false, [0u8; 4096]);
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !contains(&seen, b"memegit-pty-test") {
+        while !contains(&seen, b"perseus-pty-test") {
             assert!(Instant::now() < deadline, "no output: {seen:?}");
             if let Some(n) = reader
                 .read_within(&mut buf, Duration::from_millis(200))

@@ -4,14 +4,14 @@
 //! cannot). Against local bare repositories over `file://` only.
 
 use crate::common::{TestRepo, newest, undo_newest};
-use memegit_core::oplog::OpLog;
-use memegit_core::read::refs;
-use memegit_core::read::upstream::Upstream;
-use memegit_core::steps::{CannotUndo, StepKind, UndoState};
-use memegit_core::write::progress::Progress;
-use memegit_core::write::remote_ops::{ForcedPush, PullMode, PushTo};
-use memegit_core::write::{CancelToken, OpOutcome};
-use memegit_core::{CoreError, ErrorKind};
+use perseus_core::oplog::OpLog;
+use perseus_core::read::refs;
+use perseus_core::read::upstream::Upstream;
+use perseus_core::steps::{CannotUndo, StepKind, UndoState};
+use perseus_core::write::progress::Progress;
+use perseus_core::write::remote_ops::{ForcedPush, PullMode, PushTo};
+use perseus_core::write::{CancelToken, OpOutcome};
+use perseus_core::{CoreError, ErrorKind};
 
 fn ignore() -> impl Fn(Progress) + Send + 'static {
     |_| {}
@@ -316,7 +316,7 @@ async fn a_forced_push_sends_the_confirmed_commit_not_one_made_since() {
         new=$(echo sneaked | /usr/bin/env -i PATH="$PATH" HOME="$ISOHOME" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$ISOGLOBAL" GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@x GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@x "$REALGIT" commit-tree "$tree" -p refs/heads/mine)
         /usr/bin/env -i PATH="$PATH" HOME="$ISOHOME" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$ISOGLOBAL" "$REALGIT" update-ref refs/heads/mine "$new";;
     esac"#;
-    let real = memegit_core::platform::locate_git().unwrap();
+    let real = perseus_core::platform::locate_git().unwrap();
     // The commit from outside runs Git with nothing of the push's environment but the
     // test's isolation: an empty HOME, no system config, the test's own global config.
     let env = local.clean_env();
@@ -412,7 +412,7 @@ fn shaped(shape: Shape) -> (TestRepo, TestRepo) {
 type Pulled = (
     Result<OpOutcome, CoreError>,
     std::sync::Arc<OpLog>,
-    memegit_core::write::RepoWriter,
+    perseus_core::write::RepoWriter,
 );
 
 async fn pull(local: &TestRepo, mode: PullMode) -> Pulled {
@@ -673,7 +673,7 @@ async fn fetch_all_fetches_every_remote_and_names_the_one_that_failed() {
         "remote",
         "set-url",
         "aaa-gone",
-        "file:///nonexistent/memegit/gone.git",
+        "file:///nonexistent/perseus/gone.git",
     ]);
     let moved = push_from_elsewhere(&origin, "main", "x.txt", b"x\n");
     let (writer, oplog) = local.writer();
@@ -761,7 +761,7 @@ async fn the_background_fetch_fetches_every_remote() {
     assert!(
         matches!(
             outcome,
-            memegit_core::write::background_fetch::BackgroundFetch::Changed { .. }
+            perseus_core::write::background_fetch::BackgroundFetch::Changed { .. }
         ),
         "{outcome:?}"
     );
@@ -852,16 +852,16 @@ async fn set_change_and_unset_an_upstream_with_undo() {
 fn writer_watching(
     repo: &TestRepo,
     on_entry: impl Fn(&str) + Send + Sync + 'static,
-) -> (memegit_core::write::RepoWriter, std::sync::Arc<OpLog>) {
+) -> (perseus_core::write::RepoWriter, std::sync::Arc<OpLog>) {
     let oplog = std::sync::Arc::new(OpLog::new(move |e| on_entry(&e.command)));
-    let runner = memegit_core::write::GitRunner::new(
-        memegit_core::platform::locate_git().expect("locate git"),
-        memegit_core::write::EnvSource::fixed(repo.clean_env()),
+    let runner = perseus_core::write::GitRunner::new(
+        perseus_core::platform::locate_git().expect("locate git"),
+        perseus_core::write::EnvSource::fixed(repo.clean_env()),
         oplog.clone(),
         None,
         None,
     );
-    let writer = memegit_core::write::RepoWriter::new(repo.repo(), std::sync::Arc::new(runner), 1);
+    let writer = perseus_core::write::RepoWriter::new(repo.repo(), std::sync::Arc::new(runner), 1);
     (writer, oplog)
 }
 
@@ -880,7 +880,7 @@ async fn set_by_config_cancelled_after(
             fire.cancel();
         }
     });
-    let result = memegit_core::write::cancellable(
+    let result = perseus_core::write::cancellable(
         token.clone(),
         writer.set_upstream("feat", "origin", "later"),
     )
@@ -942,7 +942,7 @@ fn writer_holding_a_child(
     arm_after: Option<&'static str>,
     token: CancelToken,
 ) -> (
-    memegit_core::write::RepoWriter,
+    perseus_core::write::RepoWriter,
     std::sync::Arc<OpLog>,
     std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
@@ -992,16 +992,16 @@ fn writer_holding_a_child(
         }
     }));
     let fifo = fifo.to_string_lossy().into_owned();
-    let runner = memegit_core::write::GitRunner::new(
-        memegit_core::platform::locate_git().expect("locate git"),
-        memegit_core::write::EnvSource::fixed(
+    let runner = perseus_core::write::GitRunner::new(
+        perseus_core::platform::locate_git().expect("locate git"),
+        perseus_core::write::EnvSource::fixed(
             repo.clean_env_with(&[("GIT_CONFIG_GLOBAL", fifo.as_str())]),
         ),
         oplog.clone(),
         None,
         None,
     );
-    let writer = memegit_core::write::RepoWriter::new(repo.repo(), Arc::new(runner), 1);
+    let writer = perseus_core::write::RepoWriter::new(repo.repo(), Arc::new(runner), 1);
     (writer, oplog, stop)
 }
 
@@ -1022,7 +1022,7 @@ async fn a_cancel_during_set_upstream_to_leaves_both_written() {
     let token = CancelToken::new();
     let (writer, oplog, stop) =
         writer_holding_a_child(&local, Some("check-ref-format"), token.clone());
-    let result = memegit_core::write::cancellable(
+    let result = perseus_core::write::cancellable(
         token.clone(),
         writer.set_upstream("feat", "origin", "main"),
     )
@@ -1052,7 +1052,7 @@ async fn a_cancel_during_unset_upstream_leaves_both_removed() {
     let token = CancelToken::new();
     let (writer, oplog, stop) = writer_holding_a_child(&local, None, token.clone());
     let result =
-        memegit_core::write::cancellable(token.clone(), writer.unset_upstream("main")).await;
+        perseus_core::write::cancellable(token.clone(), writer.unset_upstream("main")).await;
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(token.is_cancelled(), "the cancel fired");
     result.unwrap();
@@ -1075,7 +1075,7 @@ async fn a_cancel_before_set_upstream_to_writes_nothing() {
             fire.cancel();
         }
     });
-    let err = memegit_core::write::cancellable(
+    let err = perseus_core::write::cancellable(
         token.clone(),
         writer.set_upstream("feat", "origin", "main"),
     )
@@ -1096,7 +1096,7 @@ async fn a_cancel_before_unset_upstream_removes_nothing() {
     let (writer, oplog) = writer_watching(&local, |_| {});
     let token = CancelToken::new();
     token.cancel();
-    let err = memegit_core::write::cancellable(token, writer.unset_upstream("main"))
+    let err = perseus_core::write::cancellable(token, writer.unset_upstream("main"))
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Cancelled, "{err:?}");
@@ -1200,12 +1200,12 @@ fn writer_with_git(
     repo: &TestRepo,
     script: &str,
 ) -> (
-    memegit_core::write::RepoWriter,
+    perseus_core::write::RepoWriter,
     std::sync::Arc<OpLog>,
     tempfile::TempDir,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let real = memegit_core::platform::locate_git().unwrap();
+    let real = perseus_core::platform::locate_git().unwrap();
     let wrapper = dir.path().join("git");
     crate::common::write_executable(
         &wrapper,
@@ -1215,20 +1215,20 @@ fn writer_with_git(
         ),
     );
     let env = repo.clean_env();
-    let git = memegit_core::platform::GitLocation {
+    let git = perseus_core::platform::GitLocation {
         path: wrapper,
         version: real.version,
     };
     let oplog = std::sync::Arc::new(OpLog::new(|_| {}));
-    let runner = memegit_core::write::GitRunner::new(
+    let runner = perseus_core::write::GitRunner::new(
         git,
-        memegit_core::write::EnvSource::fixed(env),
+        perseus_core::write::EnvSource::fixed(env),
         oplog.clone(),
         None,
         None,
     );
     (
-        memegit_core::write::RepoWriter::new(repo.repo(), std::sync::Arc::new(runner), 1),
+        perseus_core::write::RepoWriter::new(repo.repo(), std::sync::Arc::new(runner), 1),
         oplog,
         dir,
     )
@@ -1453,7 +1453,7 @@ async fn an_upstream_to_a_branch_not_yet_on_the_remote() {
     // The push published the branch: the step that set the upstream waits below it.
     assert!(matches!(
         writer.steps().target,
-        memegit_core::steps::UndoTarget::Blocked { .. }
+        perseus_core::steps::UndoTarget::Blocked { .. }
     ));
 }
 
@@ -1658,7 +1658,7 @@ fn the_pull_request_context_follows_the_upstreams_remote() {
     local.git(&["remote", "add", "origin", "https://github.com/octo/app.git"]);
     local.git(&["remote", "add", "fork", "https://github.com/me/app.git"]);
     let head = || {
-        memegit_core::read::pull_request::pr_head(&local.repo())
+        perseus_core::read::pull_request::pr_head(&local.repo())
             .unwrap()
             .unwrap()
     };

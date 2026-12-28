@@ -1,5 +1,5 @@
 //! Builds the askpass helper before `tauri_build` runs, because Tauri's
-//! `bundle.externalBin` needs it at `binaries/memegit-askpass-<target triple>` both to
+//! `bundle.externalBin` needs it at `binaries/perseus-askpass-<target triple>` both to
 //! copy it beside the app's binary (development, tests) and to bundle it.
 
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ fn main() {
     tauri_build::build()
 }
 
-/// Windows targets: links the app's binary (`memegit`, this package's only `[[bin]]`) with
+/// Windows targets: links the app's binary (`GitPerseus`, this package's only `[[bin]]`) with
 /// a [`stack::MAIN_THREAD_STACK`] stack reserve. `-bins` keeps it off the library, its tests and
 /// the askpass helper (another package, built by [`build_askpass`]); threads started through
 /// Rust ask for their own size and keep it, while threads native code makes with the default
@@ -31,7 +31,7 @@ fn main_thread_stack() {
     }
 }
 
-/// Runs `cargo build --release -p memegit-askpass` for the target being built, in a
+/// Runs `cargo build --release -p perseus-askpass` for the target being built, in a
 /// target folder of its own (the outer build holds the lock on the usual one), and
 /// copies the result into `binaries/`, only when it changed so this script does not
 /// make itself rerun.
@@ -67,7 +67,7 @@ fn build_askpass() {
             "--release",
             "--locked",
             "-p",
-            "memegit-askpass",
+            "perseus-askpass",
             "--target",
         ])
         .arg(&target)
@@ -76,30 +76,30 @@ fn build_askpass() {
         // Clippy and coverage wrappers are for the outer build only.
         .env_remove("RUSTC_WORKSPACE_WRAPPER")
         .status()
-        .expect("run cargo to build memegit-askpass");
-    assert!(status.success(), "building memegit-askpass failed");
+        .expect("run cargo to build perseus-askpass");
+    assert!(status.success(), "building perseus-askpass failed");
 
     let exe = std::env::consts::EXE_SUFFIX;
     let built = target_dir
         .join(&target)
         .join("release")
-        .join(format!("memegit-askpass{exe}"));
+        .join(format!("perseus-askpass{exe}"));
     let dest = manifest_dir
         .join("binaries")
-        .join(format!("memegit-askpass-{target}{exe}"));
+        .join(format!("perseus-askpass-{target}{exe}"));
     copy_if_changed(&built, &dest);
 }
 
 /// Copies `from` to `to`, leaving `to` untouched when it already holds the same bytes;
 /// a failure panics, which fails the build.
 fn copy_if_changed(from: &Path, to: &Path) {
-    let new = std::fs::read(from).expect("read the built memegit-askpass");
+    let new = std::fs::read(from).expect("read the built perseus-askpass");
     if std::fs::read(to).is_ok_and(|old| old == new) {
         return;
     }
     std::fs::create_dir_all(to.parent().expect("binaries folder")).expect("create binaries/");
     // Copied, not written, so the execute permission comes along.
-    std::fs::copy(from, to).expect("copy memegit-askpass into binaries/");
+    std::fs::copy(from, to).expect("copy perseus-askpass into binaries/");
 }
 
 /// The environment variable `name`, which cargo sets for build scripts; panics when it is

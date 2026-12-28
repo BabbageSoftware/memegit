@@ -155,7 +155,7 @@ result in.
 - `The branch or the remote changed. Open the dialog again.`
 - `Could not compare the branch with the branch it pushes to, so nothing is pushed first. Push
   the branch yourself if it has new commits.`
-- `GitHub did not allow this. The repository's organization may need to approve memegit, or
+- `GitHub did not allow this. The repository's organization may need to approve GitPerseus, or
   your account may not have access.`
 - `Sign in to GitHub again.`
   Connect again; see [GitHub](github.md).

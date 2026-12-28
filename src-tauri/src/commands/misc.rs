@@ -2,10 +2,10 @@
 //! Git runs with the login shell's environment, whether Git can ask for a password, and the
 //! command templates of the write previews. The updates' commands are in `crate::updates`.
 
-use memegit_core::CoreError;
-use memegit_core::oplog::OpLogEntry;
-use memegit_core::write::preview::{self, PreviewTemplate};
-use memegit_core::write::remote_ops::PullMode;
+use perseus_core::CoreError;
+use perseus_core::oplog::OpLogEntry;
+use perseus_core::write::preview::{self, PreviewTemplate};
+use perseus_core::write::remote_ops::PullMode;
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
@@ -140,7 +140,7 @@ pub fn native_theme(theme: Theme) -> Option<tauri::Theme> {
 }
 
 /// Waits for the login shell's environment lookup to finish, then says why Git runs
-/// with the environment memegit was started with instead, or `None` when it does not.
+/// with the environment GitPerseus was started with instead, or `None` when it does not.
 /// The reason names the shell and what went wrong; it never holds a variable's value.
 /// `None` too when Git was not found: then no Git command runs at all.
 #[tauri::command]
@@ -152,7 +152,7 @@ pub async fn shell_env_fallback(state: State<'_, AppState>) -> Result<Option<Str
 }
 
 /// Why Git cannot ask for a password or passphrase in this run (the askpass helper was
-/// not found beside memegit, or the prompt service did not start), for a notice at
+/// not found beside GitPerseus, or the prompt service did not start), for a notice at
 /// startup like [`shell_env_fallback`]'s; `None` when prompts work.
 #[tauri::command]
 pub fn prompt_helper_missing(state: State<'_, AppState>) -> Option<String> {
@@ -175,7 +175,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = AppState::new(
             dir.path().join("config"),
-            memegit_core::platform::locate_git(),
+            perseus_core::platform::locate_git(),
         );
         let before = state.session_takes();
         let read = settings_of(&state);
