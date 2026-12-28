@@ -30,8 +30,8 @@
 ; is left to update.
 ;
 ; Only the template's own macros are used (`IsShortcutTarget`, `SetLnkAppUserModelId`),
-; exactly as its `shortcuts.nsh` uses them. They use $0-$3; this hook also uses $R0-$R2.
-; All are saved and restored.
+; exactly as its `shortcuts.nsh` uses them. They overwrite $0-$5 (`SetLnkAppUserModelId`
+; writes $4 and $5); this hook also uses $R0-$R2. All are saved and restored.
 
 ; memegit's uninstall entry, as its 0.2.x installer wrote it (product name `memegit`).
 !define PERSEUS_OLD_UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\memegit"
@@ -55,6 +55,8 @@
   Push $1
   Push $2
   Push $3
+  Push $4
+  Push $5
   Push $R0
   Push $R1
   Push $R2
@@ -78,6 +80,8 @@
   Pop $R2
   Pop $R1
   Pop $R0
+  Pop $5
+  Pop $4
   Pop $3
   Pop $2
   Pop $1

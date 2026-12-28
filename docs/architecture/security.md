@@ -706,8 +706,10 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
   it (`steps/record.rs`).
 - **A cancelled clone's files** are removed without following links out of the folder. Test:
   `cleanup_after_a_cancelled_clone_never_follows_links_out_of_the_folder` (`remote_ops.rs`).
-- **The SSH key**: `key::remove` deletes only the two files of the key pair; a pending pair of
-  another run is never touched (`key.rs`).
+- **The SSH key**: `key::remove` deletes only the two files of the key pair. A pending pair of
+  another run is removed only when its process has ended, by `key::carry` before it carries
+  memegit's key, and only in the key folder when that is a folder and not a link; a pending pair
+  of a run that is still going is never touched (`key.rs`).
 
 ## Undo never overwrites what moved
 

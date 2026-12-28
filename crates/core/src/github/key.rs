@@ -9,8 +9,9 @@
 //! into place by a call that fails when the name exists, never renamed over one: of two
 //! copies of the app committing at once, one wins and the other removes its own pending
 //! files only. So a file at the key's name is the app's record that a key was made and
-//! added: the runner offers that one and nothing else. A pending pair is never offered;
-//! nothing deletes a file this run did not create.
+//! added: the runner offers that one and nothing else. A pending pair is never offered.
+//! The pending files of another run are removed only when its process has ended (by
+//! [`carry`], before it carries memegit's key); a running process's are never touched.
 
 use std::path::{Path, PathBuf};
 
@@ -329,8 +330,13 @@ pub fn carry(old_dir: &Path, new_dir: &Path) -> Result<bool> {
 /// key generation's (`perseus_ed25519.new.<pid>-<n>`, with `.pub`, or Windows'
 /// `.owner-only`; regular files only), and the key's public half alone (no private half, not even a link) when its bytes
 /// are exactly `public`, the line this carry writes. A public half with other bytes, a
-/// running process's pending files, links and other names are kept. Errors are ignored.
+/// running process's pending files, links and other names are kept. Nothing is removed
+/// unless `new_dir` is a folder and not a link (checked without following it; its parent is
+/// the app's own folder, which the caller gives). Errors are ignored.
 fn clear_interrupted(new_dir: &Path, public: &[u8]) {
+    if !std::fs::symlink_metadata(new_dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(new_dir) else {
         return;
     };
@@ -938,5 +944,23 @@ mod tests {
         let mut kept = vec![format!("{KEY_FILE}.pub"), live, "notes.txt".to_string()];
         kept.sort();
         assert_eq!(names(&new), kept);
+    }
+
+    /// The cleanup never runs through a link: with the key folder a link to another folder,
+    /// a file there with the pending name of an ended process stays.
+    #[cfg(unix)]
+    #[test]
+    fn the_cleanup_does_not_follow_a_linked_key_folder() {
+        let (tmp, old, new) = old_and_new();
+        old_pair(&old);
+        let elsewhere = crate::platform::canonical(tmp.path())
+            .unwrap()
+            .join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let pending = format!("{PENDING_FILE}.{}-17", dead_pid());
+        std::fs::write(elsewhere.join(&pending), "x").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &new).unwrap();
+        let _ = carry(&old, &new);
+        assert_eq!(names(&elsewhere), [pending]);
     }
 }

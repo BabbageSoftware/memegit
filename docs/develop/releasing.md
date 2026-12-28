@@ -194,9 +194,20 @@ needed.
      shortcut starts `%LOCALAPPDATA%\GitPerseus\perseus.exe`; Apps & features lists both
      GitPerseus and memegit. Start GitPerseus from the Start menu, quit it, start it again: no
      installer runs, and it is GitPerseus each time.
+     GitPerseus's window groups on the taskbar under its own shortcut, and under a pin of
+     GitPerseus made from it, not under memegit's.
   3. Uninstall memegit under Apps & features. GitPerseus stays installed, its Start menu (and
      desktop) shortcut stays and starts it, and its settings are the carried ones.
-  4. Delete the hook once no 0.2.x installation is left to update.
+  4. Shortcuts the hook must leave alone, each with memegit 0.2.2 installed again first:
+     a `memegit.lnk` the person renamed, moved to another folder, or pointed elsewhere stays as
+     it is; a `GitPerseus.lnk` already in the Start menu or on the desktop is kept, not
+     replaced.
+  5. Uninstall GitPerseus: the shortcuts the hook made are removed with it, as the template's
+     own are.
+  6. The real 0.2.2 updater path (**Update now**, and install at quit) can only be tried once a
+     GitPerseus release exists, or against a local update feed that 0.2.2 reads; steps 2-3 run
+     the setup by hand with the flags 0.2.2 passes (`/P /UPDATE`).
+  7. Delete the hook once no 0.2.x installation is left to update.
 - `install.sh` has run in its tests over a fake app, and once over the real v0.2.1
   `memegit_aarch64.app.tar.gz` (the app was called memegit up to 0.2.2) from a local folder; it
   has not yet fetched from a release over https. Whether macOS asks for **Open Anyway** after it (curl does not mark
