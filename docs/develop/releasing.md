@@ -1,10 +1,16 @@
 # Releasing and updates
 
 GitPerseus updates itself from this repository's GitHub releases. The updater only reads
-releases that are **published** in a **public** repository, through the address in
-`plugins.updater.endpoints` in `src-tauri/tauri.conf.json`:
+releases that are **published** in a **public** repository, through the addresses in
+`plugins.updater.endpoints` in `src-tauri/tauri.conf.json`, in this order:
 
     https://github.com/BabbageSoftware/perseus/releases/latest/download/latest.json
+    https://github.com/BabbageSoftware/memegit/releases/latest/download/latest.json
+
+The updater tries the next address when one does not answer with success. The second is the
+repository's name up to 0.2.2 (the app was called memegit): memegit 0.2.2 and earlier know only
+that address, and GitHub redirects it once the repository is renamed (expected, not tested
+here). `bundle_tests.rs` pins both and their order.
 
 ## What the person sees
 
@@ -40,14 +46,19 @@ code signing and Apple notarisation.
 
 ## Making a release
 
-1. Raise the version in the root `Cargo.toml` (`[workspace.package] version`) and in
+1. The repository must be `BabbageSoftware/perseus` (renamed from `BabbageSoftware/memegit`).
+   The README, `install.sh`, the Scoop and winget manifests and the release notes name that
+   address, so the workflow's first step stops any other repository with:
+   `Rename the repository to BabbageSoftware/perseus before releasing: the README, install
+   commands and manifests name that address.` (tested in `scripts/release-workflow.test.ts`).
+2. Raise the version in the root `Cargo.toml` (`[workspace.package] version`) and in
    `package.json`, and commit it to `main`. The app's version comes from `Cargo.toml`.
-2. Tag and push:
+3. Tag and push:
 
        git tag v0.2.2
        git push origin v0.2.2
 
-3. `.github/workflows/release.yml` checks the tag matches the version, builds Windows (on
+4. `.github/workflows/release.yml` checks the repository and that the tag matches the version, builds Windows (on
    GitHub's runner) and macOS on Apple silicon (on GitHub's hosted Mac), signs the
    update packages, attests the built files, and uploads the installers, the update
    packages and `latest.json` to a draft release. On Windows it then checks the built
@@ -67,7 +78,7 @@ code signing and Apple notarisation.
    version and tag the new one. To find out before tagging, run
    `scripts/windows/check.ps1 -Bundle` on a Windows PC: its bundle step runs the same check on
    the exe it built, so the stack size and the frames are proven first.
-4. Submit the winget manifest by hand (below).
+5. Submit the winget manifest by hand (below).
 
 A local `npm run tauri build` makes the installer without update packages and needs no
 key. To make them locally, set `TAURI_SIGNING_PRIVATE_KEY` to the key file's path and add
@@ -144,7 +155,7 @@ needed.
    That needs local manifests turned on once, as administrator:
    `winget settings --enable LocalManifestFiles`.
 2. In a fork of `microsoft/winget-pkgs`, put them under
-   `manifests/b/BabbageSoftware/perseus/<version>/` and open a pull request. The files use
+   `manifests/b/BabbageSoftware/GitPerseus/<version>/` and open a pull request. The files use
    schema 1.6.0, which winget accepts; a newer `ManifestVersion` (with its `$schema` line)
    can be used at submission if the repository asks for one.
 3. Until the first version is merged, `winget install BabbageSoftware.GitPerseus` finds
@@ -165,6 +176,27 @@ needed.
   entry (`HKCU\…\Uninstall\GitPerseus`, Publisher `BabbageSoftware`, from `bundle.publisher`) come from the NSIS template in the
   Tauri CLI this repository pins, read offline, not from an installed copy.
 - The winget manifests have not been through `winget validate`.
+- The installer hook `src-tauri/windows/installer-hooks.nsh` (named by
+  `bundle.windows.nsis.installerHooks`) has not been built by makensis nor run. It exists for
+  memegit 0.2.x users: the template installs GitPerseus beside memegit and, in update mode,
+  makes no shortcut, so their Start menu would keep opening memegit, which would install the
+  same release again at every quit. After the template's own steps, the hook replaces memegit's
+  Start menu and desktop shortcuts (found through memegit's uninstall entry, only when they
+  point at memegit's executable) with GitPerseus's, made as the template makes them; it removes
+  nothing else and runs nothing. `bundle_tests.rs` pins what can be pinned without NSIS (the
+  config names it, ASCII, the macros it defines and uses are the pinned template's). Before the
+  first release, on a Windows PC:
+  1. Fresh install (no memegit ever): run the new setup. The Start menu and desktop are what
+     the template makes; nothing about memegit appears.
+  2. Install memegit 0.2.2 (its setup from the v0.2.2 release), start it once, then run the new
+     setup as its updater does: `GitPerseus_<v>_x64-setup.exe /P /UPDATE`. Check: the Start menu
+     has `GitPerseus` and no `memegit`; a desktop `GitPerseus` only if memegit had one; the
+     shortcut starts `%LOCALAPPDATA%\GitPerseus\perseus.exe`; Apps & features lists both
+     GitPerseus and memegit. Start GitPerseus from the Start menu, quit it, start it again: no
+     installer runs, and it is GitPerseus each time.
+  3. Uninstall memegit under Apps & features. GitPerseus stays installed, its Start menu (and
+     desktop) shortcut stays and starts it, and its settings are the carried ones.
+  4. Delete the hook once no 0.2.x installation is left to update.
 - `install.sh` has run in its tests over a fake app, and once over the real v0.2.1
   `memegit_aarch64.app.tar.gz` (the app was called memegit up to 0.2.2) from a local folder; it
   has not yet fetched from a release over https. Whether macOS asks for **Open Anyway** after it (curl does not mark

@@ -28,7 +28,8 @@ import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "n
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const REPO = "https://github.com/BabbageSoftware/perseus";
+// The release workflow's first step refuses any other repository (release.yml).
+export const REPO = "https://github.com/BabbageSoftware/perseus";
 const PACKAGE_ID = "BabbageSoftware.GitPerseus";
 // A schema version every current winget client reads; a newer one can be used when the
 // manifest is submitted (docs/develop/releasing.md).

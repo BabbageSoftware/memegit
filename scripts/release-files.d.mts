@@ -8,3 +8,6 @@ export function yamlString(value: string): string;
 
 /** The winget manifest set for `version`, by file name; `description` replaces the package's short description. */
 export function winget(version: string, setup: { name: string; sha256: string }, description?: string): Record<string, string>;
+
+/** The repository's address that every release file names. */
+export const REPO: string;

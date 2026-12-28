@@ -19,6 +19,16 @@ jobs:
   version:
     runs-on: ubuntu-latest
     steps:
+      # The README, install.sh, the Scoop and winget manifests and the release notes name
+      # this address (scripts/release-files.mjs `REPO`): a release made anywhere else would
+      # point people at files that are not there. scripts/release-workflow.test.ts runs it.
+      - name: The repository is BabbageSoftware/perseus
+        shell: bash
+        run: |
+          if [ "$GITHUB_REPOSITORY" != "BabbageSoftware/perseus" ]; then
+            echo "::error::Rename the repository to BabbageSoftware/perseus before releasing: the README, install commands and manifests name that address."
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - name: The tag names the version being built
         shell: bash
