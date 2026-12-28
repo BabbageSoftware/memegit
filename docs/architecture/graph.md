@@ -374,9 +374,15 @@ What a frame does not redo:
   drag target's ring all use it. A pill is its text, 8 px of padding, and room for its icons:
   `LOCAL_ROOM` (a mark and a gap) before a local branch's name for the local mark,
   `REMOTE_ROOM` before a remote branch's name for its server's icon, a worktree's folder, and
-  after a local branch's name its servers' marks. A pill cut to fit cuts its name, then its
-  servers' marks, never the icon it starts with; a first branch pill with no room even for that
-  icon is counted in `+N`.
+  after a local branch's name its servers' marks. A pill cut to fit cuts its name, keeping at
+  least `MIN_NAME` = 3 characters by giving up its servers' marks one by one, never the icon it
+  starts with.
+- The local mark never costs a label or a readable name (`layoutRow`): a row is laid out with
+  the local marks into one reused buffer; only when that hides a label or cuts a local pill's
+  name below `MIN_NAME` is it laid out again without them (every local pill of the row at once)
+  into a second buffer, which is used when it hides fewer labels or shows more of that name.
+  Every consumer reads the chosen buffer, so a row that fits takes one pass and nothing is
+  allocated once the buffers' lists have grown.
 - The local mark (`drawLocalMark`) strokes `LOCAL_GLYPH` (`icons/hostPaths.ts`), the path the
   panel's `LocalIcon` draws, prepared once as a `Path2D`: one cached stroke per local pill.
 - A ghost (what an action about to be chosen would do) adds dashed marks. With no ghost a frame

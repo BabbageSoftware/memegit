@@ -197,9 +197,10 @@ function authorColumn(width: number): number {
  * Called for each thing placed: `index` is its index in the row's labels, -1 for a
  * ghost's pill, or -2 for the count of labels left out; `shown` is its text cut to fit;
  * it is drawn at `x`, `w` wide; `ticked` marks the current branch's pill; `marksShown` is
- * how many of its servers' marks it shows (the rest are counted in it).
+ * how many of its servers' marks it shows (the rest are counted in it); `localMark` says
+ * whether the row's local pills start with the local mark (all of them or none).
  */
-type Place = (index: number, shown: string, x: number, w: number, ticked: boolean, marksShown: number) => void;
+type Place = (index: number, shown: string, x: number, w: number, ticked: boolean, marksShown: number, localMark: boolean) => void;
 /** The `index` a `Place` callback gets for a ghost's pill. */
 const GHOST = -1;
 /** The `index` a `Place` callback gets for the count of labels left out. */
@@ -207,6 +208,53 @@ const COUNT = -2;
 
 /** Room a worktree's pill keeps before its text for its mark: the mark's 8 px and a 3 px gap. */
 const MARK_ROOM = 11;
+/** A branch's name cut to fit shows at least this many characters, or its pill's icons give way. */
+const MIN_NAME = 3;
+
+/**
+ * One layout of a row's labels, as `placeLabels` writes it: each thing placed, in order, as
+ * the `Place` callback gets it; how many labels it leaves out (`left`); how many characters of
+ * the name the first pill shows when it is a local branch's cut to fit (`seen`, infinite when
+ * whole or another label's), and whether that is fewer than `MIN_NAME` (`short`);
+ * whether any local pill was laid out with the local mark (`usedLocal`); by how much the first
+ * label left out overflows the column (`need`, 0 when a first pill was left out) and the most a
+ * layout without local marks could take off before it (`saving`); the x after the last thing
+ * placed (`last`). Two are kept for the module's life and written over by every row,
+ * so laying a row out allocates nothing once their lists have grown.
+ */
+type Layout = {
+  n: number;
+  k: number[];
+  shown: string[];
+  x: number[];
+  w: number[];
+  ticked: boolean[];
+  marksShown: number[];
+  left: number;
+  seen: number;
+  short: boolean;
+  usedLocal: boolean;
+  need: number;
+  saving: number;
+  withLocal: boolean;
+  last: number;
+};
+/** An empty layout, made twice, at load. */
+const emptyLayout = (): Layout => ({ n: 0, k: [], shown: [], x: [], w: [], ticked: [], marksShown: [], left: 0, seen: Infinity, short: false, usedLocal: false, need: 0, saving: 0, withLocal: true, last: PAD });
+/** The row laid out with the local marks. */
+const withLocalMarks = emptyLayout();
+/** The same row laid out without them, only when the first could not fit it. */
+const withoutLocalMarks = emptyLayout();
+
+/** How many characters of the name `shown` (`name` cut to fit, with its `…`) shows; a ticked pill's `✓ ` is not counted. Infinite when shown whole. */
+function seenOf(name: string, shown: string, ticked: boolean): number {
+  return shown === name ? Infinity : Math.max(0, shown.length - 1 - (ticked ? 2 : 0));
+}
+
+/** Whether `shown` (`name` cut to fit) shows fewer than `MIN_NAME` characters of the name. A name shown whole never does. */
+function cutShort(name: string, shown: string, ticked: boolean): boolean {
+  return seenOf(name, shown, ticked) < MIN_NAME;
+}
 /** The folder names of worktree labels (whose names are paths), made once per path, not per frame. */
 const folderNames = new Map<string, string>();
 /** Other labels' names through `oneLine`, made once per name, not per frame. */
@@ -256,10 +304,11 @@ function tickIndex(refs: RefLabel[], current: CurrentBranch | null): number {
 /**
  * The layout of a row's labels in the branch column, shared by the draw loop, the hit test
  * (`pillAt`, `labelAt`), the hidden count and the card's spans: the one place a pill's width
- * is worked out. From `PAD` up to `end`, 4 px apart, each its text's width plus 8, plus the
- * room for its marks (a worktree's; a local branch's local mark before its name, `LOCAL_ROOM`,
- * and its servers' after it, from `marks`; a remote branch's server's icon before its name,
- * `REMOTE_ROOM`), which a pill cut to fit keeps whole:
+ * is worked out (`layoutRow` chooses between two of its layouts). From `PAD` up to `end`, 4 px
+ * apart, each its text's width plus 8, plus the room for its marks (a worktree's; a local
+ * branch's local mark before its name, `LOCAL_ROOM`, when `withLocal`, and its servers' after
+ * it, from `marks`; a remote branch's server's icon before its name, `REMOTE_ROOM`), which a
+ * pill cut to fit keeps whole:
  * 1. a ghost's pill (when `ghost` is not null);
  * 2. the row's labels in the core's order, except that when HEAD is on the row with the
  *    current branch's local label, HEAD's is left out and the current branch's comes first,
@@ -269,9 +318,10 @@ function tickIndex(refs: RefLabel[], current: CurrentBranch | null): number {
  *    remain after it); each later one only if it fits whole, with the count after it when
  *    labels remain;
  * 4. when labels remain, the count `+N`.
- * A first pill that is a local or a remote branch's and has no room for even the icon it
- * starts with is not placed: it is counted. Returns the x after the last thing placed, or
- * `PAD` when nothing was. Allocates nothing.
+ * The first pill's servers' marks give way one by one, from the last, while its name would not
+ * show even `MIN_NAME` characters. A first pill that is a local or a remote branch's and has no
+ * room for even the icon it starts with is not placed: it is counted. Writes the layout into
+ * `out` and returns it. Allocates nothing once `out`'s lists have grown.
  */
 function placeLabels(
   refs: RefLabel[],
@@ -280,8 +330,16 @@ function placeLabels(
   end: number,
   text: TextFitter,
   marks: PillMarks | null,
-  place: Place,
-): number {
+  withLocal: boolean,
+  out: Layout,
+): Layout {
+  out.n = 0;
+  out.need = 0;
+  out.saving = 0;
+  out.seen = Infinity;
+  out.short = false;
+  out.usedLocal = false;
+  out.withLocal = withLocal;
   const tick = tickIndex(refs, current);
   // Labels not placed yet; HEAD's is not shown when the current branch's pill is, nor a
   // remote label folded into a local pill on the row.
@@ -316,8 +374,9 @@ function placeLabels(
         name = labelText(refs[j]);
       }
       const kind = refs[k].kind;
-      iconFirst = kind === "Local" || kind === "Remote";
-      lead = kind === "Local" ? LOCAL_ROOM : kind === "Remote" ? REMOTE_ROOM : kind === "Worktree" ? MARK_ROOM : 0;
+      iconFirst = (kind === "Local" && withLocal) || kind === "Remote";
+      if (kind === "Local" && withLocal) out.usedLocal = true;
+      lead = kind === "Local" ? (withLocal ? LOCAL_ROOM : 0) : kind === "Remote" ? REMOTE_ROOM : kind === "Worktree" ? MARK_ROOM : 0;
       extra = lead;
       m = marksOf(refs[k], marks);
       if (m !== undefined) {
@@ -331,9 +390,10 @@ function placeLabels(
     if (first) {
       const counted = rest > 0 ? 4 + text.width(countText(rest)) : 0;
       let room = end - x - 8 - extra - counted;
-      // The name is cut first; when even an empty name leaves too little room, marks give way
-      // one by one from the last, the pill counting the kinds it no longer shows.
-      while (room < 0 && m !== undefined && n > 0) {
+      // The name is cut first; when it would show fewer than `MIN_NAME` characters, or even an
+      // empty name leaves too little room, marks give way one by one from the last, the pill
+      // counting the kinds it no longer shows.
+      while ((room < 0 || cutShort(name, text.fit(name, room), j === -1)) && m !== undefined && n > 0) {
         n--;
         extra = lead + marksRoom(m, text, n);
         room = end - x - 8 - extra - counted;
@@ -342,23 +402,79 @@ function placeLabels(
       if (room < 0 && iconFirst) break;
       shown = text.fit(name, room);
       w = text.width(shown) + 8 + extra;
+      if (k >= 0 && refs[k].kind === "Local") {
+        out.seen = seenOf(name, shown, j === -1);
+        out.short = out.seen < MIN_NAME;
+      }
     } else {
       w = text.width(name) + 8 + extra;
-      if (x + w > end || (rest > 0 && x + w + 4 + text.width(countText(rest)) > end)) break;
+      const over = Math.max(x + w - end, rest > 0 ? x + w + 4 + text.width(countText(rest)) - end : 0);
+      if (over > 0) {
+        out.need = over;
+        // This pill would be a local mark narrower too.
+        if (withLocal && refs[k].kind === "Local") out.saving += LOCAL_ROOM;
+        break;
+      }
     }
+    // Without local marks this pill would be `LOCAL_ROOM` narrower; a first pill cut to fit
+    // would take that room for its name instead.
+    if (withLocal && k >= 0 && refs[k].kind === "Local" && shown === name) out.saving += LOCAL_ROOM;
     first = false;
     left = rest;
-    place(k, shown, x, w, j === -1, n);
+    record(out, k, shown, x, w, j === -1, n);
     last = x + w;
     x = last + 4;
   }
+  out.left = left;
   if (left > 0) {
     const shown = countText(left);
     const w = text.width(shown);
-    place(COUNT, shown, x, w, false, 0);
+    record(out, COUNT, shown, x, w, false, 0);
     last = x + w;
   }
-  return last;
+  out.last = last;
+  return out;
+}
+
+/** Appends one thing placed to `out`, writing over what an earlier row left there. */
+function record(out: Layout, k: number, shown: string, x: number, w: number, ticked: boolean, marksShown: number) {
+  const i = out.n++;
+  out.k[i] = k;
+  out.shown[i] = shown;
+  out.x[i] = x;
+  out.w[i] = w;
+  out.ticked[i] = ticked;
+  out.marksShown[i] = marksShown;
+}
+
+/**
+ * Lays a row out (`placeLabels`) and hands each thing placed to `place`, in order; returns the
+ * x after the last thing placed, or `PAD` when nothing was. The local mark never costs a label
+ * or a readable name: the row is laid out with the local marks first, and only when that hides
+ * a label or cuts a local pill's name to fewer than `MIN_NAME` characters is it laid out again
+ * without them, for every local pill of the row together. The second layout is used when it
+ * hides fewer labels, or, hiding no more, shows more of that name; otherwise the first stands.
+ * A row that fits takes one pass; so does one whose first label left out overflows by more than
+ * the local marks before it could free (`need` over `saving`: the second could not show it). Allocates nothing once the two layouts' lists have grown.
+ */
+function layoutRow(
+  refs: RefLabel[],
+  ghost: string | null,
+  current: CurrentBranch | null,
+  end: number,
+  text: TextFitter,
+  marks: PillMarks | null,
+  place: Place,
+): number {
+  // Most rows have no labels: nothing to lay out.
+  if (refs.length === 0 && ghost === null) return PAD;
+  let l = placeLabels(refs, ghost, current, end, text, marks, true, withLocalMarks);
+  if (l.usedLocal && ((l.left > 0 && l.need <= l.saving) || l.short)) {
+    const plain = placeLabels(refs, ghost, current, end, text, marks, false, withoutLocalMarks);
+    if (plain.left < l.left || (l.short && plain.left === l.left && plain.seen > l.seen)) l = plain;
+  }
+  for (let i = 0; i < l.n; i++) place(l.k[i], l.shown[i], l.x[i], l.w[i], l.ticked[i], l.marksShown[i], l.withLocal);
+  return l.n === 0 ? PAD : l.last;
 }
 
 /**
@@ -396,7 +512,7 @@ export function pillAt(
 ): RefLabel | "count" | "ghost" | null {
   if (x >= refsWidth) return null;
   let hit: RefLabel | "count" | "ghost" | null = null;
-  placeLabels(row.refs, ghost, current, refsWidth - PAD, text, marks, (k, _shown, left, w) => {
+  layoutRow(row.refs, ghost, current, refsWidth - PAD, text, marks, (k, _shown, left, w) => {
     if (x >= left && x < left + w) hit = k >= 0 ? row.refs[k] : k === COUNT ? "count" : "ghost";
   });
   return hit;
@@ -409,7 +525,7 @@ export function pillAt(
  */
 export function hiddenLabels(row: GraphRow, refsWidth: number, current: CurrentBranch | null, text: TextFitter, marks: PillMarks | null = null): boolean {
   let hidden = false;
-  placeLabels(row.refs, null, current, refsWidth - PAD, text, marks, (k, shown, _x, _w, ticked, marksShown) => {
+  layoutRow(row.refs, null, current, refsWidth - PAD, text, marks, (k, shown, _x, _w, ticked, marksShown) => {
     if (k === COUNT || (k >= 0 && shown !== (ticked ? current!.text : labelText(row.refs[k])))) hidden = true;
     // A pill showing fewer marks than it carries.
     else if (k >= 0 && marksShown < (marksOf(row.refs[k], marks)?.kinds.length ?? 0)) hidden = true;
@@ -425,7 +541,7 @@ export function hiddenLabels(row: GraphRow, refsWidth: number, current: CurrentB
 export function markedSpans(row: GraphRow, refsWidth: number, current: CurrentBranch | null, text: TextFitter, marks: PillMarks | null, out: number[]): void {
   out.length = 0;
   if (marks === null) return;
-  placeLabels(row.refs, null, current, refsWidth - PAD, text, marks, (k, _shown, x, w) => {
+  layoutRow(row.refs, null, current, refsWidth - PAD, text, marks, (k, _shown, x, w) => {
     if (k >= 0 && marksOf(row.refs[k], marks) !== undefined) out.push(x, x + w);
   });
 }
@@ -614,14 +730,14 @@ export function drawGraph(input: DrawInput): DrawResult {
   // row's connector line so the line does not cross it (where it is kept until then).
   let ringed = false;
   ring.set = false;
-  const place: Place = (k, shown, x, w, ticked, marksShown) => {
+  const place: Place = (k, shown, x, w, ticked, marksShown, localMark) => {
     if (k === GHOST) drawGhostLabel(ctx, theme, shown, x, w, cy);
     else if (k === COUNT) {
       ctx.fillStyle = theme.muted;
       ctx.fillText(shown, x, cy);
     } else {
       const kind = ticked ? "Head" : labels[k].kind;
-      drawLabel(ctx, theme, shown, kind, labels[k].kind === "Local", laneColour, x, w, cy, marksOf(labels[k], marks), marksShown, text, remoteKind(labels[k], marks));
+      drawLabel(ctx, theme, shown, kind, localMark && labels[k].kind === "Local", laneColour, x, w, cy, marksOf(labels[k], marks), marksShown, text, remoteKind(labels[k], marks));
       if (ringed && labels[k].kind === (target!.kind ?? "Local") && labels[k].name === target!.name) {
         ring.set = true;
         ring.kind = kind;
@@ -644,7 +760,7 @@ export function drawGraph(input: DrawInput): DrawResult {
     laneColour = colour(r.color);
     // One comparison, on a labelled row, and only during a drag over a branch.
     ringed = target !== null && labels.length > 0 && r.oid === target.oid;
-    const x = placeLabels(r.refs, i === ghostRow ? ghost!.label!.text : null, current, labelEnd, text, marks, place);
+    const x = layoutRow(r.refs, i === ghostRow ? ghost!.label!.text : null, current, labelEnd, text, marks, place);
     if (x > PAD) {
       // To the dot's left edge (a merge's ring is wider), never into the message column.
       const to = Math.min(laneX(r.lane) - (r.is_merge ? DOT_RADIUS + 1.5 : DOT_RADIUS), edge);
@@ -759,8 +875,8 @@ export function paintColour(paint: Paint, theme: Theme, laneColour: string): str
 
 /**
  * A reference label, `w` wide at `x`, drawn as `kind` (the current branch's as `Head`); a
- * local branch's (`local`, the current branch's too) starts with the local mark and, on the
- * same commit as a counterpart, ends with the first `marksShown` of its servers' marks
+ * local branch's (`local`, the current branch's too, unless its row is drawn without local
+ * marks) starts with the local mark and, on the same commit as a counterpart, ends with the first `marksShown` of its servers' marks
  * (`marks`); a remote branch's starts with its server's icon (`server`).
  */
 function drawLabel(

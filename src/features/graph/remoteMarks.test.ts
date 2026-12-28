@@ -42,12 +42,14 @@ test("the card says where: this computer first, then one line per remote in orde
   expect(whereLine(place("ev\nil", "other", null))).not.toContain("\n");
 });
 
-test("a screen reader hears which remotes, in order; a branch's marks say `local` first", () => {
+test("a screen reader hears which remotes, in order; a branch's marks say `this computer` first", () => {
   expect(spokenPlaces(["origin"])).toBe("on origin");
   expect(spokenPlaces(["origin", "upstream"])).toBe("on origin and upstream");
   expect(spokenPlaces(["origin", "a", "b"])).toBe("on origin, a and b");
-  expect(marksFor([place("origin", "github", "github.com")]).spoken).toBe("on local and origin");
-  expect(marksFor([place("origin", "github", "github.com"), place("upstream", "github", "github.com")]).spoken).toBe("on local, origin and upstream");
+  expect(marksFor([place("origin", "github", "github.com")]).spoken).toBe("on this computer and origin");
+  expect(marksFor([place("origin", "github", "github.com"), place("upstream", "github", "github.com")]).spoken).toBe("on this computer, origin and upstream");
+  // A remote named `local` still reads apart from this computer.
+  expect(marksFor([place("local", "other", null)]).spoken).toBe("on this computer and local");
 });
 
 test("rowOnRemote is true only for a row with a local branch that carries icons", () => {
@@ -181,7 +183,7 @@ describe("which pills carry a server's icon and which remote labels fold", () =>
     const m = pillMarks(refs({ locals: [branch("main", A, "origin/main")], remotes: [{ name: "origin/main", oid: A }] }));
     expect(m.local.get("main")?.kinds).toEqual(["github"]);
     expect(m.local.get("main")?.where).toEqual(["On this computer", "On origin (github.com)"]);
-    expect(m.local.get("main")?.spoken).toBe("on local and origin");
+    expect(m.local.get("main")?.spoken).toBe("on this computer and origin");
     expect(m.foldsInto.get("origin/main")).toEqual(["main"]);
     expect(m.kindOf.get("origin/main")).toBe("github");
   });

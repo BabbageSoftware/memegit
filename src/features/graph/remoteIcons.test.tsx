@@ -4,7 +4,7 @@
  * row, a remote branch's own pill starts with its server's icon (and every local branch's
  * with the local mark), the marks are worked out once per references read, the hover card
  * says where (this computer first), and the selected row's spoken description says which
- * remotes, `local` first.
+ * remotes, `this computer` first.
  */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -337,7 +337,7 @@ test("the selected row's spoken description says which remotes its pushed branch
   const view = await show(() => refsOf(true));
   view.rerender(<GraphCanvas repoId={3} selectedOid={row(3).oid} onSelect={() => {}} refs={() => refsOf(true)} refsWidth={360} />);
   await frame();
-  expect(live()).toBe("summary 3; main, on local and origin");
+  expect(live()).toBe("summary 3; main, on this computer and origin");
   view.rerender(<GraphCanvas repoId={3} selectedOid={row(5).oid} onSelect={() => {}} refs={() => refsOf(true)} refsWidth={360} />);
   await frame();
   expect(live()).toBe("summary 5");
@@ -353,7 +353,7 @@ test("a push while the row stays selected is said again", async () => {
   refs = refsOf(true);
   view.rerender(<GraphCanvas repoId={3} selectedOid={row(3).oid} onSelect={() => {}} refs={() => refs} refsWidth={360} />);
   await frame();
-  expect(live()).toBe("summary 3; main, on local and origin");
+  expect(live()).toBe("summary 3; main, on this computer and origin");
 });
 
 describe("two remotes on the same server, one behind: drawing, hit test, hidden count, card and spoken text agree", () => {
@@ -435,12 +435,12 @@ describe("two remotes on the same server, one behind: drawing, hit test, hidden 
     expect(card()!.querySelectorAll("[data-where]")).toHaveLength(0);
   });
 
-  test("the spoken description says `main, on local and fork`, and nothing of the remote rows", async () => {
+  test("the spoken description says `main, on this computer and fork`, and nothing of the remote rows", async () => {
     const live = () => document.getElementById(screen.getByLabelText("Commit graph").getAttribute("aria-describedby")!)!.textContent;
     const view = await show(refs);
     view.rerender(<GraphCanvas repoId={3} selectedOid={row(3).oid} onSelect={() => {}} refs={refs} refsWidth={360} />);
     await frame();
-    expect(live()).toBe("summary 3; main, on local and fork");
+    expect(live()).toBe("summary 3; main, on this computer and fork");
     view.rerender(<GraphCanvas repoId={3} selectedOid={row(4).oid} onSelect={() => {}} refs={refs} refsWidth={360} />);
     await frame();
     expect(live()).toBe("summary 4");

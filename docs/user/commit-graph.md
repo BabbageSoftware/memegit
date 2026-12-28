@@ -36,19 +36,23 @@ The column is between 80 and 360 pixels wide, 160 by default.
 - A tag has square corners.
 - A branch checked out in another worktree carries a folder mark.
 - When the labels do not fit, "+N" says how many are hidden.
-  A label too short for a name is cut with "…", but its icon stays whole.
-  When a first branch label has no room even for its icon, it is counted in "+N".
+  A label too short for its name is cut with "…", but its icon stays whole.
+- The screen icons never cost you a label or a readable name.
+  When a row cannot show all its labels with the screen icons, or a branch name would show fewer
+  than 3 characters beside one, the row is drawn without them.
 
 When a local branch and its remote branch point at the same commit, they share one label.
 The label shows the screen icon, the name, then a server mark per remote, up to 3, then "+N".
+When the name would show fewer than 3 characters, server marks give way first, and the label
+counts them in its "+N".
 The mark shows the host's icon for github.com, gitlab.com and bitbucket.org, and a plain server
 icon for any other host.
 
 Hover over a label with hidden labels or server marks to see a card after a short moment.
 For a shared label it lists "On this computer", then each remote, for example
 "On origin (github.com)".
-With a commit selected, a screen reader says the same places, for example "main, on local and
-origin".
+With a commit selected, a screen reader says the same places, for example "main, on this
+computer and origin".
 
 ## The working row
 

@@ -373,17 +373,21 @@ describe("a local branch on a remote carries its server's icons", () => {
     }
     /** The servers' marks among what is drawn: paths, not texts, and not the local mark. */
     const serverMarks = (drawn: { what: string }[]) => drawn.filter((s) => /^[Mm]/.test(s.what) && s.what.length === 6 && s.what !== LOCAL);
-    // Three servers' marks fit with a cut name, after the local mark.
+    // After the local mark, three servers' marks would leave `x` no room: marks give way until
+    // `x` shows whole (one mark and the pill's count `+2`, as the count takes more than a mark).
     const alone = spans(row([local("x")]));
     expect(alone[0].what).toBe(LOCAL);
-    expect(serverMarks(alone).length).toBe(3);
-    // Four kinds and another label to count: the name is cut to nothing, then marks give way to
-    // the pill's count, which says how many kinds are not shown; the row's `+1` still follows.
+    expect(serverMarks(alone).length).toBe(1);
+    expect(alone.map((s) => s.what)).toEqual([LOCAL, "x", "m23.60", "+2"]);
+    // Four kinds and another label to count: marks give way to the pill's count, which says how
+    // many kinds are not shown; the row's `+1` still follows. Even then the local mark would leave
+    // fewer than 3 characters of the name: the row is drawn without it, the name first.
     const r = row([local(LONG), tag("v1")]);
     const drawn = spans(r);
     for (const s of drawn) expect(s.right, `${s.what} at ${s.x}`).toBeLessThanOrEqual(end);
-    // The local mark stays whole, first.
-    expect(drawn[0].what).toBe(LOCAL);
+    expect(drawn.map((s) => s.what)).not.toContain(LOCAL);
+    expect(drawn[0].what.endsWith("…")).toBe(true);
+    expect(drawn.map((s) => s.what)).toEqual(["20…", "+4", "+1"]);
     const marksDrawn = serverMarks(drawn);
     const texts = drawn.filter((s) => s.what !== LOCAL && !marksDrawn.includes(s)).map((s) => s.what);
     expect(marksDrawn.length).toBeLessThan(3);
@@ -396,9 +400,9 @@ describe("a local branch on a remote carries its server's icons", () => {
   test("the hidden-labels count is placed after a pill with marks as the layout says", () => {
     const r = row([local("main"), local("bb"), local("cccccccccccccc")]);
     const text = new TextFitter();
-    // `main` (its local mark, 36 px of text and padding, GitHub's mark) leaves no room for `bb`
-    // whole with the count after it: the count `+2` follows `main`.
-    expect(pillAt(r, PAD + one + 36 + one + 4, 130, null, null, text, marks)).toBe("count");
+    // With local marks `main` would leave no room for `bb` with the count after it: the row is
+    // laid out without them, `bb` fits, and the count `+1` follows it.
+    expect(pillAt(r, PAD + 36 + one + 4 + 22 + 4, 130, null, null, text, marks)).toBe("count");
   });
 });
 
@@ -716,16 +720,125 @@ describe("a local branch's pill starts with the local mark", () => {
     expect(hiddenLabels(r, REFS_MIN, null, new TextFitter(), null)).toBe(true);
   });
 
-  test("a first local pill with no room even for its mark is not placed: it is counted", () => {
-    // 22 px of column: less than the padding, the mark and the count `+1`.
-    const r = row([local("main")]);
-    expect(frame(r, 30, null).out.map((d) => d.what)).toEqual(["+1"]);
-    expect(pillAt(r, PAD, 30, null, null, new TextFitter(), null)).toBe("count");
-    expect(hiddenLabels(r, 30, null, new TextFitter(), null)).toBe(true);
-    // A shared label gives its server's marks up first, then is counted the same way.
-    const shared = row([local("main"), remote("origin/main")]);
-    expect(frame(shared, 30, same).out.map((d) => d.what)).toEqual(["+1"]);
-    expect(pillAt(shared, PAD, 30, null, null, new TextFitter(), same)).toBe("count");
+  /** The texts and marks of a frame, and whether every pill drawn answers its own label at its left edge, middle and right edge. */
+  function agrees(r: GraphRow, refsWidth: number, m: PillMarks | null, current: CurrentBranch | null) {
+    const text = new TextFitter();
+    const pills: { x: number; w: number }[] = [];
+    let last = PAD;
+    layoutOf(r, refsWidth, m, current, (x, w) => pills.push({ x, w }));
+    for (const p of pills) {
+      const hit = pillAt(r, p.x, refsWidth, current, null, text, m);
+      for (const x of [p.x + p.w / 2, p.x + p.w - 0.5]) expect(pillAt(r, x, refsWidth, current, null, text, m)).toBe(hit);
+      expect(p.x).toBeGreaterThanOrEqual(last);
+      last = p.x + p.w;
+    }
+    expect(last).toBeLessThanOrEqual(refsWidth - PAD);
+  }
+  /** Every pill (round rect) a frame draws in the branch column: its x and width. */
+  function layoutOf(r: GraphRow, refsWidth: number, m: PillMarks | null, current: CurrentBranch | null, pill: (x: number, w: number) => void) {
+    const ctx = new Proxy(
+      {},
+      {
+        get: (_t, name) => {
+          if (name === "measureText") return (s: string) => ({ width: s.length * 7 });
+          if (name === "roundRect") return (x: number, _y: number, w: number) => x < refsWidth && pill(x, w);
+          return () => {};
+        },
+        set: () => true,
+      },
+    ) as unknown as CanvasRenderingContext2D;
+    drawGraph({
+      ctx,
+      width: 800,
+      height: ROW_HEIGHT,
+      dpr: 1,
+      scrollTop: 0,
+      rowCount: 1,
+      row: () => r,
+      selectedOid: null,
+      run: null,
+      theme: { bg: "", fg: "", muted: "", accent: "", selection: "", lanes: [""], font: "13px x" },
+      lanes: 1,
+      now: 0,
+      text: new TextFitter(),
+      ghost: null,
+      refsWidth,
+      current,
+      target: null,
+      marks: m,
+    });
+  }
+  const V1 = tag("v1");
+
+  test("at the default 160 px, the current branch, another local branch and a tag all show, drawn without local marks", () => {
+    const r = row([HEAD, local("feature"), local("main"), V1]);
+    const { out } = frame(r, 160, null, currentBranch("main"));
+    expect(out.map((d) => d.what)).toEqual(["✓ main", "feature", "v1"]);
+    expect(hiddenLabels(r, 160, currentBranch("main"), new TextFitter(), null)).toBe(false);
+    // Hit testing reads the same layout: `✓ main` is 50 px, `feature` 57, `v1` 22, 4 apart.
+    const text = new TextFitter();
+    expect(labelAt(r, PAD + 49, 160, currentBranch("main"), null, text, null)).toEqual(local("main"));
+    expect(labelAt(r, PAD + 54, 160, currentBranch("main"), null, text, null)).toEqual(local("feature"));
+    expect(labelAt(r, PAD + 54 + 56, 160, currentBranch("main"), null, text, null)).toEqual(local("feature"));
+    expect(labelAt(r, PAD + 50 + 4 + 57 + 4, 160, currentBranch("main"), null, text, null)).toEqual(V1);
+    agrees(r, 160, null, currentBranch("main"));
+    // A drag over `feature` rings the pill as wide as it is drawn without its mark.
+    expect(frame(r, 160, null, currentBranch("main"), { oid: r.oid, name: "feature" }).rings).toEqual([{ x: PAD + 50 + 4, w: 57 }]);
+    // Not current: `main`, `feature` and `v1` all show too.
+    expect(frame(row([local("main"), local("feature"), V1]), 160, null).out.map((d) => d.what)).toEqual(["main", "feature", "v1"]);
+  });
+
+  test("three short local branches at 120 px all show, without local marks; with room, each has its mark", () => {
+    const r = row([local("main"), local("dev"), local("fix")]);
+    expect(frame(r, 120, null).out.map((d) => d.what)).toEqual(["main", "dev", "fix"]);
+    agrees(r, 120, null, null);
+    expect(frame(r, 200, null).out.map((d) => d.what)).toEqual([LOCAL, "main", LOCAL, "dev", LOCAL, "fix"]);
+    agrees(r, 200, null, null);
+  });
+
+  test("a row keeps its marks when dropping them would not show more", () => {
+    // The long tag fits neither way: `main` keeps its mark, the tag is counted.
+    const r = row([local("main"), tag("a-very-long-tag-name")]);
+    expect(frame(r, 120, null).out.map((d) => d.what)).toEqual([LOCAL, "main", "+1"]);
+    agrees(r, 120, null, null);
+  });
+
+  test("a name cut with 3 characters or more keeps the mark; with fewer, the mark gives way", () => {
+    // Alone at 80 px: `2026-…` beside the mark.
+    const alone = row([local("2026-12-21-memegit-look")]);
+    const { out } = frame(alone, REFS_MIN, null);
+    expect(out[0].what).toBe(LOCAL);
+    expect(out[1].what).toBe("2026-…");
+    // With a count to keep room for, the mark would leave `20…` and `+1`: drawn without marks,
+    // `2026…` and `b` both show.
+    const crowded = row([local("2026-12-21-memegit-look"), local("b")]);
+    expect(frame(crowded, REFS_MIN, null).out.map((d) => d.what)).toEqual(["2026…", "b"]);
+    agrees(crowded, REFS_MIN, null, null);
+  });
+
+  test("the current branch's pill at 80 and 96 px keeps name characters: the mark gives way first", () => {
+    const r = row([HEAD, local("main"), local("feature"), V1]);
+    // 80 px: with the mark only `✓ …` would show.
+    expect(frame(r, REFS_MIN, null, currentBranch("main")).out.map((d) => d.what)).toEqual(["✓ ma…", "+2"]);
+    agrees(r, REFS_MIN, null, currentBranch("main"));
+    // 96 px: with the mark `✓ ma…`; without, `✓ main` whole.
+    expect(frame(r, 96, null, currentBranch("main")).out.map((d) => d.what)).toEqual(["✓ main", "+2"]);
+    agrees(r, 96, null, currentBranch("main"));
+  });
+
+  test("a pill is never placed with an empty name: its servers' marks give way first", () => {
+    const github = { remote: "a", server: { kind: "github" as const, host: null } };
+    const gitlab = { remote: "b", server: { kind: "gitlab" as const, host: null } };
+    const other = { remote: "c", server: { kind: "other" as const, host: null } };
+    const three = localMarks([["main", marksFor([github, gitlab, other])]]);
+    // Alone at 96 px: the local mark stays, the servers' marks go, counted in the pill.
+    const alone = frame(row([local("main")]), 96, three).out.map((d) => d.what);
+    expect(alone).toEqual([LOCAL, "main", "+3"]);
+    // With a tag after it at 120 px: drawn without the local mark, `main`, its three marks and `v1` all show.
+    const r = row([local("main"), V1]);
+    expect(frame(r, 120, three).out.map((d) => d.what)).toEqual(["main", GITHUB, "m23.60", "M3.5 2", "v1"]);
+    agrees(r, 120, three, null);
+    for (const w of [REFS_MIN, 96, 120, 160]) for (const d of frame(r, w, three).out) expect(d.what, `${w}`).not.toBe("");
   });
 
   test("tags, worktrees and HEAD's own pill carry no local mark", () => {

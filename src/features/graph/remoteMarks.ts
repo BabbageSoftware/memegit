@@ -33,7 +33,7 @@ export type BranchMarks = {
   total: number;
   /** The card's lines: `On this computer`, then one per remote in order: `On origin (github.com)`, or `On NAME`. */
   where: readonly string[];
-  /** For a screen reader, `local` first: `on local and origin`, `on local, origin and upstream`. */
+  /** For a screen reader, this computer first: `on this computer and origin`, `on this computer, origin and upstream`. */
   spoken: string;
 };
 
@@ -98,7 +98,7 @@ export function marksFor(places: readonly RemotePlace[]): BranchMarks {
 /** The card's line for the copy on this computer, before the remotes' lines. */
 const HERE = "On this computer";
 /** What a screen reader hears for the copy on this computer, before the remotes. */
-const LOCAL = "local";
+const LOCAL = "this computer";
 
 /** `On origin (github.com)`; `On NAME` when the address gives no host. */
 export function whereLine(place: RemotePlace): string {
