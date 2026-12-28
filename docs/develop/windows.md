@@ -263,8 +263,9 @@ Up to `thread N` it is what 0.2.2 wrote. Then:
   `main thread unknown` when that id was not kept.
 - `stack <lowest> to <highest>`: the thread's stack (`GetCurrentThreadStackLimits`), and `sp`:
   the stack pointer at the fault (the context's `Rsp`). `sp` minus the lowest address is the
-  stack that was left. An overflow from one large frame leaves more than that, since its probe
-  faults far below `sp`: the frame asked for more than was left, not just a little more.
+  stack that was left. In an overflow from one large frame that can still be a lot: the frame
+  asked for more than it, and the stack probe faulted well below `sp`, so the recorded `sp` can
+  be far from the lowest address.
 - `returns`: up to 16 return-address candidates, as offsets from the module base, nearest the
   stack pointer first. They are words read from the stack between `sp` and the stack's highest
   address (at most 64 KiB of it, never outside the thread's own stack) whose value falls inside
