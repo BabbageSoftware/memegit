@@ -690,7 +690,11 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
 - **Branch delete** without force is refused for unmerged commits; the checked-out branch is always
   refused (`branch_ops::branch_delete`). Test: `delete_unmerged_without_force_is_not_merged`.
 - **Remote removal** removes the `perseus.activeRemote` key only when it names the remote, and is
-  refused when the remote changed since the dialog (`remote_manage::remote_remove`).
+  refused when the remote changed since the dialog (`remote_manage::remote_remove`). The key of the
+  app before its rename (`memegit.activeRemote`, read while the new one is absent:
+  `refs::chosen_remote`) is never removed nor written; its value is checked as the new key's.
+  Tests: `the_old_key_is_checked_as_the_new_one_and_nothing_of_it_reaches_git`,
+  `a_removal_of_the_remote_the_old_key_names_touches_neither_key`.
 - **Deleting a remote branch** uses `--force-with-lease` at the commit last fetched; one that moved
   is not deleted (`remote_ops::delete_remote_branch`).
 - **Undo folders**: `UndoStore::sweep` removes only folders named for processes that ended, never a

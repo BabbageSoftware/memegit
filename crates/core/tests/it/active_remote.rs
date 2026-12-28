@@ -526,6 +526,107 @@ async fn an_earlier_value_outside_the_name_rule_is_not_kept_and_the_step_is_not_
     }
 }
 
+// ---- the key of the app before its rename ----
+
+/// The key memegit (the app's name up to 0.2.2) wrote: read when the app's own is absent.
+const OLD_KEY: &str = "memegit.activeRemote";
+
+/// The old key in the repository's own configuration; `None` when unset.
+fn old_key(repo: &TestRepo) -> Option<String> {
+    repo.try_git(&["config", "--local", "--get", OLD_KEY])
+        .then(|| repo.git(&["config", "--local", "--get", OLD_KEY]))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_old_key_is_read_only_while_the_new_one_is_absent() {
+    let repo = with_remotes(&["a", "b", "origin"]);
+    repo.git(&["config", "--local", OLD_KEY, "a"]);
+    assert_eq!(active_both(&repo).await.as_deref(), Some("a"));
+    // The new key wins, even when it names no configured remote: it is not absent.
+    set_key(&repo, "b");
+    assert_eq!(active_both(&repo).await.as_deref(), Some("b"));
+    set_key(&repo, "gone");
+    assert_eq!(active_both(&repo).await.as_deref(), Some("origin"));
+    repo.git(&["config", "--local", "--unset-all", KEY]);
+    assert_eq!(active_both(&repo).await.as_deref(), Some("a"));
+    // A global value of the old key: `active_remote_global.rs`.
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_old_key_is_checked_as_the_new_one_and_nothing_of_it_reaches_git() {
+    let repo = with_remotes(&["origin", "b"]);
+    repo.git(&["config", "remote.-x.url", "https://github.com/o/x.git"]);
+    for value in [
+        "-x",
+        "",
+        "b\n",
+        " b",
+        "B",
+        "-",
+        "--all",
+        "gone",
+        "https://ghp_abc@github.com/o/r",
+    ] {
+        repo.git(&["config", "--local", "--replace-all", "--", OLD_KEY, value]);
+        assert_eq!(
+            active_both(&repo).await.as_deref(),
+            Some("origin"),
+            "{value:?}"
+        );
+        let before = old_key(&repo);
+        let (writer, oplog) = repo.writer();
+        writer.remote_set_active("b").await.unwrap();
+        undo_newest(&writer).await.unwrap();
+        let shown = format!("{}\n{:?}", logged(&oplog), writer.steps());
+        assert!(!shown.contains("ghp_abc"), "{shown}");
+        assert!(!shown.contains(OLD_KEY), "{value:?}: {shown}");
+        assert_eq!(old_key(&repo), before, "{value:?}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn writing_the_new_key_leaves_the_old_one_and_undo_falls_back_to_it() {
+    let repo = with_remotes(&["a", "b", "origin"]);
+    repo.git(&["config", "--local", OLD_KEY, "a"]);
+    let (writer, _oplog) = repo.writer();
+    writer.remote_set_active("b").await.unwrap();
+    assert_eq!(key(&repo).as_deref(), Some("b"));
+    assert_eq!(old_key(&repo).as_deref(), Some("a"));
+    assert_eq!(active_both(&repo).await.as_deref(), Some("b"));
+    undo_newest(&writer).await.unwrap();
+    assert_eq!(key(&repo), None);
+    assert_eq!(old_key(&repo).as_deref(), Some("a"));
+    assert_eq!(active_both(&repo).await.as_deref(), Some("a"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_rename_of_the_remote_the_old_key_names_writes_the_new_key_only() {
+    let repo = with_remotes(&["a", "origin"]);
+    repo.git(&["config", "--local", OLD_KEY, "a"]);
+    let (writer, _oplog) = repo.writer();
+    writer.remote_rename("a", "c").await.unwrap();
+    assert_eq!(key(&repo).as_deref(), Some("c"));
+    assert_eq!(old_key(&repo).as_deref(), Some("a"));
+    assert_eq!(active_both(&repo).await.as_deref(), Some("c"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_removal_of_the_remote_the_old_key_names_touches_neither_key() {
+    let repo = with_remotes(&["a", "origin"]);
+    repo.git(&["config", "--local", OLD_KEY, "a"]);
+    let seen = perseus_core::write::remote_manage::look(&repo.repo(), "a").unwrap();
+    let (writer, oplog) = repo.writer();
+    writer.remote_remove("a", &seen).await.unwrap();
+    assert!(
+        oplog.list().iter().all(|e| !e.command.contains(" config")),
+        "{}",
+        logged(&oplog)
+    );
+    assert_eq!(key(&repo), None);
+    assert_eq!(old_key(&repo).as_deref(), Some("a"));
+    assert_eq!(active_both(&repo).await.as_deref(), Some("origin"));
+}
+
 // ---- fetch ----
 
 /// `origin` (a bare remote with one commit on `main`), `fork` (a bare remote with the same

@@ -32,6 +32,9 @@ async fn a_global_value_is_not_the_active_remote_and_does_not_refuse_the_undo() 
         repo.git(&["remote", "add", name, "https://github.com/o/r.git"]);
     }
     repo.git(&["config", "--global", "perseus.activeRemote", "a"]);
+    // Nor does the key of the app before its rename (memegit), read while the new key is
+    // absent from the repository's own configuration.
+    repo.git(&["config", "--global", "memegit.activeRemote", "a"]);
 
     assert_eq!(
         refs::list(&repo.repo()).unwrap().active_remote.as_deref(),

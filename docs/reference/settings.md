@@ -116,7 +116,7 @@ effect once the core has saved it; there is no **Save** button.
 
 | What | Where | Changed by |
 | --- | --- | --- |
-| The active remote of a repository | `perseus.activeRemote` in the repository's own Git configuration ([git-config.md](git-config.md#written-to-the-repositorys-configuration)) | the remote's menu, adding a remote, renaming a remote, removing the active remote |
+| The active remote of a repository | `perseus.activeRemote` in the repository's own Git configuration ([git-config.md](git-config.md#written-to-the-repositorys-configuration)); while it is absent, the `memegit.activeRemote` the app wrote before its rename ([git-config.md](git-config.md#read)) | the remote's menu, adding a remote, renaming a remote, removing the active remote |
 | Git flow's branches and prefixes | `gitflow.*` in the repository's own Git configuration ([git-config.md](git-config.md#written-to-the-repositorys-configuration)) | **Settings** › **This repository** › **Git flow**, and the `Set up git flow` dialog |
 | The app's SSH key | `ssh/perseus_ed25519` and `ssh/perseus_ed25519.pub` in the app's configuration folder (`github::key`) | **Settings** › **GitHub** ([../user/github.md](../user/github.md)) |
 | The GitHub token | the login Keychain, never the settings file or Git's configuration ([../architecture/github.md](../architecture/github.md#where-the-token-lives-and-where-it-may-go)) | connecting and disconnecting GitHub |

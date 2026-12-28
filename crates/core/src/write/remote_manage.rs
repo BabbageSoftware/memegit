@@ -510,7 +510,8 @@ impl RepoWriter {
                     }
                 }
             }
-            let chosen = crate::read::refs::chosen_remote(&gix);
+            // The app's own key only: the old app's key is never removed.
+            let chosen = crate::read::refs::chosen_remote_new_key(&gix);
             turn.run(GitCmd::new(["remote", "remove", "--", name]))
                 .await?;
             if chosen.as_deref() == Some(name) {
