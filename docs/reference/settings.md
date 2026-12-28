@@ -56,9 +56,18 @@ its fields, and what is kept elsewhere. How to change a setting is on
     `github::key::carry` when the app has no key file of its own: each half a regular file reached
     with no link, the private one at most 16 KiB and in OpenSSH's format, the public one one
     `ssh-ed25519` line of at most 4 KiB; written as a new key is (folder `0700`, files `0600`).
-  - Once: an old settings file that was refused, or a key carried with no old settings file, still
-    ends the step with the defaults written, so it does not run again. Anything that fails is
-    skipped and the launch goes on; a refused or unwritten old file is said on standard error.
+  - When: at every start while the app's folder has no `settings.json`. An old settings file that
+    was refused, or a key carried with no old settings file, still ends the step with the
+    defaults written, so in practice it runs once; a `settings.json` deleted later (the whole
+    folder, say) makes the next start carry again. With an old folder that holds neither file,
+    nothing is written and the look is repeated at each start. Anything that fails is skipped
+    and the launch goes on; a refused or unwritten old file is said on standard error.
+  - Interrupted: the key's files are synced before they take the key's names, and the key's
+    folder after (Unix); the settings file is synced before its rename, and the folder after
+    (Unix). So the settings file, the mark that the step is done, never reaches the disk before
+    the key. A start stopped in the middle is finished by the next: `key::carry` first removes the
+    pending files of a process that has ended and a public half alone whose bytes are the ones a
+    carry writes; a settings temporary file is removed by the settings read, as any other.
   - Not carried: the GitHub sign-in (memegit's secret store item `com.memegit.app.github` is never
     read), `settings.json.bad`, the crash log, leftover temporary files, the web view's data. The
     old folder is never written.

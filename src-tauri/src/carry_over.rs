@@ -12,10 +12,19 @@
 //! temporary files, and the old app's web view data (the interface keeps nothing there).
 //! The old folders are never changed.
 //!
-//! Done once: only while this app's folder has no settings file. When the old app's folder
-//! held a settings file, or a key was carried, the step ends by writing this app's settings
-//! file (the old settings, or the defaults when the old file was refused), so it never
-//! runs again. A failure carries less, and never stops the launch.
+//! When: at every start while this app's folder has no settings file (nothing at that name,
+//! a link included). When the old app's folder held a settings file, or a key was carried,
+//! the step ends by writing this app's settings file (the old settings, or the defaults
+//! when the old file was refused), so in practice it runs once; if that file is deleted
+//! later (the whole folder, say), the next start carries again. With an old folder that
+//! holds neither, nothing is written and the look is repeated at each start (two missing
+//! files). A failure carries less, and never stops the launch.
+//!
+//! Interrupted: the key is on the disk, names included, before the settings file is written,
+//! and the settings file is written to a temporary name and synced before it takes its name;
+//! so after a crash or a power loss the next start either finds the step done or does it
+//! again. What a stopped key carry left is cleared then (`key::carry`); a settings
+//! temporary file is removed by the settings read, as any other (`settings::read`).
 
 use std::path::{Path, PathBuf};
 
@@ -69,6 +78,10 @@ pub fn carry_over(config_dir: &Path, local_data_dir: &Path) -> Carried {
     if had_file && !carried.settings {
         eprintln!("perseus: the settings of memegit were not carried over; defaults are used");
     }
+    // `settings::save` reached the disk with the file's bytes; its new name too, so a power
+    // loss cannot undo the mark after the key it follows.
+    #[cfg(unix)]
+    let _ = std::fs::File::open(config_dir).and_then(|f| f.sync_all());
     carried
 }
 
@@ -392,5 +405,28 @@ mod tests {
         std::fs::set_permissions(f.new_dir(), std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(carried, Carried::default());
         assert_eq!(settings::read(&f.new_dir()).unwrap(), Settings::default());
+    }
+
+    /// A start stopped after the key was carried and before the settings file was written:
+    /// the next start finds the key in place, carries the settings, and the step is done.
+    #[test]
+    fn a_start_stopped_before_the_settings_file_finishes_at_the_next() {
+        let f = Folders::new();
+        f.old_settings(OLD.as_bytes());
+        let old_ssh =
+            perseus_core::platform::key_parent(&f.old_dir(), &f.old_dir()).join(key::KEY_FOLDER);
+        let private = old_key(&old_ssh);
+        let new_ssh =
+            perseus_core::platform::key_parent(&f.new_dir(), &f.new_dir()).join(key::KEY_FOLDER);
+        assert!(key::carry(&old_ssh, &new_ssh).unwrap());
+        assert_eq!(
+            f.carry(),
+            Carried {
+                settings: true,
+                key: false
+            }
+        );
+        assert_eq!(std::fs::read(key::private_path(&new_ssh)).unwrap(), private);
+        assert_eq!(f.carry(), Carried::default());
     }
 }

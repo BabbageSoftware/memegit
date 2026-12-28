@@ -267,19 +267,18 @@ fn public_line(text: &str) -> Option<String> {
 /// to GitHub keeps working for SSH remotes. `old_dir` must hold no link in its path (the
 /// caller gives it under a canonical parent).
 ///
-/// `Ok(false)`, touching nothing: a file at either of the key's names in `new_dir` (a key
-/// made or carried already, or half of one); no old private key; and an old pair that
-/// fails a check: each half a regular file reached without following a link (an old
-/// folder or file that is a link is refused), the private half at most [`MAX_PRIVATE`]
-/// bytes and in OpenSSH's format, the public half at most [`MAX_PUBLIC`] bytes and one
-/// ed25519 line, as a new key's public half is checked. `Ok(true)` once carried. The old
-/// pair is never changed. The private key's bytes are never logged nor returned. An error
-/// only when writing the new pair failed; nothing of it is left then.
+/// `Ok(false)`, touching nothing of the key: no old private key; an old pair that fails a
+/// check (each half a regular file reached without following a link, so an old folder or
+/// file that is a link is refused; the private half at most [`MAX_PRIVATE`] bytes and in
+/// OpenSSH's format; the public half at most [`MAX_PUBLIC`] bytes and one ed25519 line, as
+/// a new key's public half is checked); and a file at either of the key's names in
+/// `new_dir` (a key made or carried already, or half of one) once what an interrupted carry
+/// left is cleared ([`clear_interrupted`]). `Ok(true)` once carried. Both files are on the
+/// disk before they take the key's names, and the names before `Ok(true)`, so a power loss
+/// never leaves a cut key in place. The old pair is never changed. The private key's bytes
+/// are never logged nor returned. An error only when writing the new pair failed; nothing
+/// of it is left then.
 pub fn carry(old_dir: &Path, new_dir: &Path) -> Result<bool> {
-    let taken = |p: PathBuf| std::fs::symlink_metadata(p).is_ok();
-    if taken(private_path(new_dir)) || taken(public_path(new_dir)) {
-        return Ok(false);
-    }
     let Some(private) = read_old(&old_dir.join(OLD_KEY_FILE), MAX_PRIVATE) else {
         return Ok(false);
     };
@@ -292,6 +291,12 @@ pub fn carry(old_dir: &Path, new_dir: &Path) -> Result<bool> {
     else {
         return Ok(false);
     };
+    let public = format!("{line}\n");
+    clear_interrupted(new_dir, public.as_bytes());
+    let taken = |p: PathBuf| std::fs::symlink_metadata(p).is_ok();
+    if taken(private_path(new_dir)) || taken(public_path(new_dir)) {
+        return Ok(false);
+    }
     // The app's own folder may not exist yet at the first start under the new name.
     new_dir
         .parent()
@@ -304,14 +309,70 @@ pub fn carry(old_dir: &Path, new_dir: &Path) -> Result<bool> {
         private: new_dir.join(&own),
         public: new_dir.join(format!("{own}.pub")),
     };
-    let written = crate::platform::write_private_file(&pending.private, &private).and_then(|()| {
-        crate::platform::write_private_file(&pending.public, format!("{line}\n").as_bytes())
-    });
+    let written = crate::platform::write_private_file(&pending.private, &private)
+        .and_then(|()| crate::platform::write_private_file(&pending.public, public.as_bytes()))
+        .and_then(|()| sync_file(&pending.private))
+        .and_then(|()| sync_file(&pending.public));
     if let Err(e) = written {
         let _ = pending.discard();
         return Err(io("Could not carry over the SSH key.", e));
     }
-    pending.commit().map(|_| true)
+    pending.commit()?;
+    // The new names on the disk before the caller marks the carry done; a failure here
+    // leaves a key in place that the system writes in its own time.
+    let _ = sync_folder(new_dir);
+    Ok(true)
+}
+
+/// Removes what a carry stopped by a crash or a power loss left in `new_dir`, so the next
+/// start carries the key again: pending files of a process that has ended, a carry's or a
+/// key generation's (`perseus_ed25519.new.<pid>-<n>`, with `.pub`, or Windows'
+/// `.owner-only`; regular files only), and the key's public half alone (no private half, not even a link) when its bytes
+/// are exactly `public`, the line this carry writes. A public half with other bytes, a
+/// running process's pending files, links and other names are kept. Errors are ignored.
+fn clear_interrupted(new_dir: &Path, public: &[u8]) {
+    let Ok(entries) = std::fs::read_dir(new_dir) else {
+        return;
+    };
+    let prefix = format!("{PENDING_FILE}.");
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let pid = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(&prefix))
+            .and_then(|rest| rest.split_once('-'))
+            .and_then(|(pid, _)| pid.parse::<u32>().ok());
+        let regular = entry.file_type().is_ok_and(|t| t.is_file());
+        if let Some(pid) = pid
+            && regular
+            && !crate::platform::process_alive(pid)
+        {
+            let _ = remove_file(&entry.path());
+        }
+    }
+    let lone = std::fs::symlink_metadata(private_path(new_dir)).is_err();
+    let path = public_path(new_dir);
+    if lone && read_old(&path, MAX_PUBLIC).is_some_and(|bytes| bytes == public) {
+        let _ = remove_file(&path);
+    }
+}
+
+/// Makes the bytes of `path`, a file this run wrote, reach the disk.
+fn sync_file(path: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .sync_all()
+}
+
+/// Makes the names in the folder `dir` reach the disk. Unix only: Windows offers no handle
+/// on a folder to flush, and NTFS journals its names itself.
+fn sync_folder(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 /// The bytes of the regular file at `path`, opened without following a link anywhere in
@@ -829,5 +890,53 @@ mod tests {
         }
         assert!(!carry(&old, &new).unwrap());
         assert!(!new.exists() || names(&new).is_empty());
+    }
+
+    /// A process id that is not running: a child that has ended and been reaped.
+    #[cfg(unix)]
+    fn dead_pid() -> u32 {
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    }
+
+    /// A carry stopped by a crash or a power loss: the pending copies of a process that has
+    /// ended, and the public half it had put in place without the private one. The next
+    /// start removes them and carries the pair.
+    #[cfg(unix)]
+    #[test]
+    fn what_an_interrupted_carry_left_is_cleared_and_the_key_carried() {
+        let (_tmp, old, new) = old_and_new();
+        let (private, public) = old_pair(&old);
+        std::fs::create_dir_all(&new).unwrap();
+        let pending = format!("{PENDING_FILE}.{}-17", dead_pid());
+        std::fs::write(new.join(&pending), &private).unwrap();
+        std::fs::write(new.join(format!("{pending}.pub")), &public).unwrap();
+        std::fs::write(public_path(&new), &public).unwrap();
+        assert!(carry(&old, &new).unwrap());
+        assert_eq!(
+            names(&new),
+            [KEY_FILE.to_string(), format!("{KEY_FILE}.pub")]
+        );
+        assert_eq!(std::fs::read(private_path(&new)).unwrap(), private);
+    }
+
+    /// Only what a carry wrote is cleared: a public half that is not the old key's, the
+    /// pending files of a process still running, and a file of another name stay.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_carry_did_not_leave_is_kept() {
+        let (_tmp, old, new) = old_and_new();
+        old_pair(&old);
+        std::fs::create_dir_all(&new).unwrap();
+        let live = format!("{PENDING_FILE}.{}-17", std::process::id());
+        std::fs::write(new.join(&live), "x").unwrap();
+        std::fs::write(new.join("notes.txt"), "x").unwrap();
+        std::fs::write(public_path(&new), "ssh-ed25519 AAAAother GitPerseus\n").unwrap();
+        assert!(!carry(&old, &new).unwrap());
+        let mut kept = vec![format!("{KEY_FILE}.pub"), live, "notes.txt".to_string()];
+        kept.sort();
+        assert_eq!(names(&new), kept);
     }
 }
