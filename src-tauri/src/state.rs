@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use memegit_core::github::GithubAccount;
 use memegit_core::github::pull_list::PullAnswer;
 use memegit_core::github::pulls::{GithubRepo, OpenPull};
-use memegit_core::graph::{GraphLen, GraphOptions, GraphScope, GraphStore};
+use memegit_core::graph::{GraphLen, GraphOptions, GraphScope, GraphStore, priority_glob};
 use memegit_core::oplog::{OpLog, OpLogEntry};
 use memegit_core::platform::GitLocation;
 use memegit_core::prompt::{PromptHub, PromptRequest};
@@ -1867,14 +1867,15 @@ impl AppState {
     /// Saves `names` as the priority branches of open repository `id`, most significant
     /// first, and returns every open tab of that repository whose folder is there (`id`
     /// included: worktrees of one repository share the list), whose graphs and panels must
-    /// follow. A name that
-    /// is not a branch name, or more than [`settings::MAX_PRIORITY_BRANCHES`] names, is
-    /// refused and changes nothing; repeats are dropped after that check, the first
-    /// kept; an empty list removes the repository's entry. The same list again saves
+    /// follow. More than [`settings::MAX_PRIORITY_BRANCHES`] entries (checked first), or an
+    /// entry that is neither a branch name nor an accepted pattern, is refused and changes
+    /// nothing; repeats are dropped after that check, the first kept. A name not on the
+    /// saved list whose branch exists but would get no place (the list with its patterns
+    /// already stands for 16 branches before it) is refused with [`NO_PLACE`]: an entry that
+    /// can get no place is never added. An empty list removes the repository's entry. The same list again saves
     /// nothing and returns no tabs. Without a settings file (measurement mode) it is kept
     /// for this run only.
     pub fn set_priority_branches(&self, id: RepoId, names: Vec<String>) -> Result<Vec<RepoId>> {
-        check_priority_names(&names)?;
         if names.len() > settings::MAX_PRIORITY_BRANCHES {
             return Err(CoreError::new(
                 ErrorKind::Internal,
@@ -1884,22 +1885,52 @@ impl AppState {
                 ),
             ));
         }
+        check_priority_names(&names)?;
         let mut list: Vec<String> = Vec::with_capacity(names.len());
         for name in names {
             if !list.contains(&name) {
                 list.push(name);
             }
         }
-        self.change_priority(id, |_| Some(list))
+        // A name can lose its place only to the patterns, and only an added name is
+        // refused: the branches are read only when the list holds a pattern and a name the
+        // saved list does not hold. A move, a removal, or a pattern added or removed never
+        // reads them, so it can never be refused or failed by that read.
+        let stored = self.priority_of(&self.repo(id)?);
+        let added: Vec<&String> = list
+            .iter()
+            .filter(|e| !priority_glob::is_pattern(e) && !stored.contains(e))
+            .collect();
+        if !added.is_empty() && list.iter().any(|e| priority_glob::is_pattern(e)) {
+            // Outside the session lock: reading the branches and expanding take time, and
+            // the check only decides whether to refuse. What is saved below is the list as
+            // sent and validated, so a list saved meanwhile by another press changes
+            // nothing here: the last save wins, as for every save of the list.
+            #[cfg(test)]
+            BRANCH_READS.with(|n| n.set(n.get() + 1));
+            let locals = priority_glob::local_branches(&self.repo(id)?)?;
+            let placed = priority_glob::expand(&list, &locals);
+            if added
+                .iter()
+                .any(|e| locals.contains(e) && !placed.contains(e))
+            {
+                return Err(CoreError::new(ErrorKind::Internal, NO_PLACE));
+            }
+        }
+        let tabs = self.change_priority(id, |_| Some(list))?;
+        Ok(tabs)
     }
 
     /// Branch `from` of open repository `id` was renamed to `to` in the app: when `from`
-    /// is on the repository's priority list, `to` takes its place and every open tab of the
+    /// is on the repository's priority list by name (a pattern is never rewritten), `to` takes its place and every open tab of the
     /// repository whose folder is there is returned, as `AppState::set_priority_branches`
     /// does. When it is not, nothing is saved and no tab is returned.
     pub fn rename_priority_branch(&self, id: RepoId, from: &str, to: &str) -> Result<Vec<RepoId>> {
         self.change_priority(id, |list| {
-            let at = list.iter().position(|name| name == from)?;
+            // Only a name follows a rename: a pattern is never rewritten, even if asked.
+            let at = list
+                .iter()
+                .position(|name| name == from && !priority_glob::is_pattern(name))?;
             // `to` may already be on the list, as a name with no branch: its first place is kept.
             let mut next: Vec<String> = Vec::with_capacity(list.len());
             for (i, name) in list.iter().enumerate() {
@@ -2541,13 +2572,38 @@ fn term_closed() -> CoreError {
     CoreError::new(ErrorKind::Io, "That terminal is no longer open.")
 }
 
-/// Refuses `names` for the priority list when one is not a branch name.
+/// The refusal of a branch added to a priority list that already stands for 16 branches.
+pub(crate) const NO_PLACE: &str = "16 branches are priority branches already. Remove a name or a pattern under Priority branches… first.";
+
+#[cfg(test)]
+thread_local! {
+    /// How many times `set_priority_branches` read the local branches on this thread.
+    pub(crate) static BRANCH_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Refuses `names` for the priority list when one is neither a branch name nor a pattern
+/// the list accepts (see [`check_priority_pattern`]).
 pub(crate) fn check_priority_names<S: AsRef<str>>(names: &[S]) -> Result<()> {
-    match names.iter().find(|name| !is_branch_name(name.as_ref())) {
-        Some(bad) => Err(CoreError::new(
-            ErrorKind::Internal,
-            format!("“{}” is not a branch name.", bad.as_ref()),
-        )),
+    for name in names.iter().map(AsRef::as_ref) {
+        if priority_glob::is_pattern(name) {
+            check_priority_pattern(name)?;
+        } else if !is_branch_name(name) {
+            return Err(CoreError::new(
+                ErrorKind::Internal,
+                // Fixed: the text came from the interface and is not repeated.
+                "That is not a branch name.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses `pattern` for the priority list when `priority_glob::pattern_refusal` gives a
+/// reason (no wildcard among them). The sentence is fixed: the text given is not repeated,
+/// since it comes from the interface and may be anything.
+pub(crate) fn check_priority_pattern(pattern: &str) -> Result<()> {
+    match priority_glob::pattern_refusal(pattern) {
+        Some(why) => Err(CoreError::new(ErrorKind::Internal, why)),
         None => Ok(()),
     }
 }
@@ -3328,6 +3384,154 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_pattern_is_kept_on_the_list_and_survives_a_restart() {
+        let f = Fixture::new();
+        let state = f.state();
+        let a = state.open(&f.repo("a")).unwrap().id;
+        let list = names(&["main", "release/*", "v?.*", "release/*"]);
+        state.set_priority_branches(a, list).unwrap();
+        assert_eq!(
+            state.priority_branches(a).unwrap(),
+            ["main", "release/*", "v?.*"]
+        );
+        assert_eq!(
+            settings::load(&f.config())
+                .priority_branches
+                .into_values()
+                .collect::<Vec<_>>(),
+            [names(&["main", "release/*", "v?.*"])]
+        );
+        let state = f.state();
+        let a = state.open(&f.repo("a")).unwrap().id;
+        assert_eq!(
+            state.priority_branches(a).unwrap(),
+            ["main", "release/*", "v?.*"]
+        );
+        // A rename follows a name only: the pattern is never rewritten.
+        assert_eq!(
+            state.rename_priority_branch(a, "release/*", "x").unwrap(),
+            Vec::<RepoId>::new()
+        );
+        state.rename_priority_branch(a, "main", "trunk").unwrap();
+        assert_eq!(
+            state.priority_branches(a).unwrap(),
+            ["trunk", "release/*", "v?.*"]
+        );
+    }
+
+    #[test]
+    fn a_branch_that_would_get_no_place_is_not_added() {
+        let f = Fixture::new();
+        let dir = f.repo("a");
+        add_commits(&dir, 1);
+        for i in 0..16 {
+            let ok = test_git::git(&dir)
+                .args(["branch", &format!("r/{i:02}")])
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+        }
+        let state = f.state();
+        let a = state.open(&dir).unwrap().id;
+        state.set_priority_branches(a, names(&["r/*"])).unwrap();
+        let before = std::fs::read(f.config().join("settings.json")).unwrap();
+        let main = state.repo(a).unwrap();
+        let main = memegit_core::graph::priority_glob::local_branches(&main)
+            .unwrap()
+            .into_iter()
+            .find(|n| !n.starts_with("r/"))
+            .unwrap();
+        let e = state
+            .set_priority_branches(a, vec!["r/*".into(), main.clone()])
+            .unwrap_err();
+        assert_eq!(e.message, NO_PLACE);
+        assert_eq!(state.priority_branches(a).unwrap(), ["r/*"]);
+        assert_eq!(
+            std::fs::read(f.config().join("settings.json")).unwrap(),
+            before
+        );
+        // Before the pattern it takes a place; a name with no branch is still kept.
+        state
+            .set_priority_branches(a, vec![main.clone(), "r/*".into(), "gone".into()])
+            .unwrap();
+        // Already on the list, it may stay past the cut (moving it is no addition).
+        state
+            .set_priority_branches(a, vec!["r/*".into(), main.clone(), "gone".into()])
+            .unwrap();
+        // More than 16 entries is refused before any entry is looked at.
+        let mut seventeen: Vec<String> = (0..16).map(|i| format!("b{i}")).collect();
+        seventeen.push("a..b".into());
+        let e = state.set_priority_branches(a, seventeen).unwrap_err();
+        assert_eq!(e.message, "The priority list holds at most 16 branches.");
+    }
+
+    #[test]
+    fn only_a_name_added_beside_a_pattern_reads_the_branches() {
+        let f = Fixture::new();
+        let dir = f.repo("a");
+        add_commits(&dir, 1);
+        let state = f.state();
+        let a = state.open(&dir).unwrap().id;
+        let reads = || BRANCH_READS.with(std::cell::Cell::get);
+        let set = |list: &[&str]| state.set_priority_branches(a, names(list));
+        let start = reads();
+        // No pattern: never read.
+        set(&["x", "y"]).unwrap();
+        // A pattern added, a move, a removal, a pattern removed: never read.
+        set(&["x", "y", "r/*"]).unwrap();
+        set(&["r/*", "y", "x"]).unwrap();
+        set(&["r/*", "x"]).unwrap();
+        set(&["x"]).unwrap();
+        assert_eq!(reads(), start);
+        // A name added beside a pattern: read once.
+        set(&["r/*", "x"]).unwrap();
+        set(&["r/*", "x", "z"]).unwrap();
+        assert_eq!(reads(), start + 1);
+        // With the branches unreadable, a move and a removal still save; an added name
+        // beside a pattern fails, and nothing changes.
+        std::fs::remove_dir_all(dir.join(".git")).unwrap();
+        set(&["z", "r/*", "x"]).unwrap();
+        set(&["z", "r/*"]).unwrap();
+        assert!(set(&["z", "r/*", "w"]).is_err());
+        assert_eq!(state.priority_branches(a).unwrap(), ["z", "r/*"]);
+    }
+
+    #[test]
+    fn a_bad_pattern_is_refused_with_a_sentence_that_does_not_repeat_it() {
+        let f = Fixture::new();
+        let state = f.state();
+        let a = state.open(&f.repo("a")).unwrap().id;
+        state.set_priority_branches(a, names(&["main"])).unwrap();
+        for (bad, why) in [
+            (
+                "*a*a*a*a*a*a*a*a*",
+                "A pattern takes at most 8 wildcards (* or ?).",
+            ),
+            (
+                "a..*",
+                "A pattern has the form of a branch name with * or ? in it, like release/*.",
+            ),
+            (
+                "-*",
+                "A pattern has the form of a branch name with * or ? in it, like release/*.",
+            ),
+        ] {
+            let e = state
+                .set_priority_branches(a, names(&["main", bad]))
+                .unwrap_err();
+            assert_eq!(e.message, why);
+            assert_eq!(check_priority_pattern(bad).unwrap_err().message, why);
+        }
+        assert_eq!(
+            check_priority_pattern("main").unwrap_err().message,
+            "A pattern has the form of a branch name with * or ? in it, like release/*."
+        );
+        assert!(check_priority_pattern("release/*").is_ok());
+        assert_eq!(state.priority_branches(a).unwrap(), ["main"]);
+    }
+
+    #[test]
     fn a_bad_priority_list_is_refused_and_changes_nothing() {
         let f = Fixture::new();
         let state = f.state();
@@ -3338,7 +3542,7 @@ pub(crate) mod tests {
         let e = state
             .set_priority_branches(a, names(&["main", "a..b"]))
             .unwrap_err();
-        assert_eq!(e.message, "“a..b” is not a branch name.");
+        assert_eq!(e.message, "That is not a branch name.");
         assert_eq!(e.kind, ErrorKind::Internal);
         let seventeen: Vec<String> = (0..17).map(|i| format!("b{i}")).collect();
         let e = state.set_priority_branches(a, seventeen).unwrap_err();

@@ -17,9 +17,19 @@ pub async fn priority_branches(app: AppHandle, id: RepoId) -> Result<Vec<String>
     off_main(app, move |state| state.priority_branches(id)).await
 }
 
+/// Whether `pattern` can go on a priority list: `Ok` when it can, else the reason, in a
+/// fixed sentence that does not repeat it. The dialog asks this before it adds a pattern,
+/// so a refusal is shown at its field; saving the list checks every entry again. Reads
+/// nothing and runs no Git.
+#[tauri::command]
+pub async fn priority_pattern_check(pattern: String) -> Result<(), CoreError> {
+    crate::state::check_priority_pattern(&pattern)
+}
+
 /// Saves `names` as repository `id`'s priority branches, most significant first, and
-/// returns the list as saved (repeats dropped). A name that is not a branch name, or more
-/// than 16 names, is refused and changes nothing. When the list changed, every open tab of the
+/// returns the list as saved (repeats dropped). An entry is a branch name or a pattern
+/// (with `*` or `?`); one that is neither, a pattern `priority_pattern_check` refuses, or
+/// more than 16 entries, is refused and changes nothing. When the list changed, every open tab of the
 /// repository that is not gone is told its references changed, so its graph is rebuilt with the
 /// list and its panel reads again; the same list again saves nothing and tells no tab. Takes no
 /// write turn and files no step: the list is the app's, not the repository's.

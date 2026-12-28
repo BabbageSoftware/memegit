@@ -18,6 +18,7 @@ use super::repo::off_main;
 use crate::events::{op_progress, repo_changed};
 use crate::settings::MAX_PRIORITY_BRANCHES;
 use crate::state::{AppState, RepoId, check_priority_names};
+use memegit_core::graph::priority_glob;
 
 /// Sets up git flow in repository `id` with `settings`, as one step that cannot be
 /// undone; refused before anything is written when a branch or prefix will not do. Then
@@ -224,8 +225,8 @@ pub async fn push_tag(
 }
 
 /// Adds `after` (the production branch, then the development branch, as just set up) at
-/// the end of repository `id`'s priority list, each only when it is not on the list and
-/// is not in `before` (the branches the settings named before), and only while the list
+/// the end of repository `id`'s priority list, each only when it is not on the list (by
+/// its name, or matched by a pattern on it) and is not in `before` (the branches the settings named before), and only while the list
 /// holds fewer than [`MAX_PRIORITY_BRANCHES`]. A name that is not a branch name is
 /// refused, as [`AppState::set_priority_branches`] refuses it. The list is read and saved
 /// under one hold of the state's lock. Returns the tabs to tell, as
@@ -243,7 +244,10 @@ pub(crate) fn add_to_priority(
             if list.len() >= MAX_PRIORITY_BRANCHES {
                 break;
             }
-            if !list.iter().any(|n| n == name) && !before.iter().any(|n| n == name) {
+            let on_it = list.iter().any(|n| {
+                n == name || (priority_glob::is_pattern(n) && priority_glob::matches(n, name))
+            });
+            if !on_it && !before.iter().any(|n| n == name) {
                 list.push(name.to_string());
             }
         }
@@ -259,6 +263,21 @@ mod tests {
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn a_branch_a_pattern_on_the_list_matches_counts_as_on_it() {
+        let f = Fixture::new();
+        let state = f.state();
+        let id = state.open(&f.repo("a")).unwrap().id;
+        state
+            .set_priority_branches(id, names(&["ma?n", "release/*"]))
+            .unwrap();
+        add_to_priority(&state, id, &[], ["main", "develop"]).unwrap();
+        assert_eq!(
+            state.priority_branches(id).unwrap(),
+            ["ma?n", "release/*", "develop"]
+        );
     }
 
     #[test]
@@ -372,7 +391,7 @@ mod tests {
             .set_priority_branches(id, names(&["develop"]))
             .unwrap();
         let e = add_to_priority(&state, id, &[], ["main", "a..b"]).unwrap_err();
-        assert_eq!(e.message, "“a..b” is not a branch name.");
+        assert_eq!(e.message, "That is not a branch name.");
         assert_eq!(state.priority_branches(id).unwrap(), ["develop"]);
     }
 

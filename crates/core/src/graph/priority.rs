@@ -39,7 +39,7 @@ use crate::read::refs::{self, WalkLimits};
 /// No line: the commit is ordinary.
 const NONE: u8 = u8::MAX;
 /// Names on a list at most; the names after them are ignored.
-const MOST: usize = 16;
+const MOST: usize = super::priority_glob::MOST;
 /// Commits the comparison of a branch with its upstream reads at most. It runs before the
 /// first row, so it is kept far below the commit limit: about 3 ms on the bench fixture.
 /// An upstream further ahead than that leaves the line at the branch's tip.

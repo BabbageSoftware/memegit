@@ -267,13 +267,21 @@ export const commands = {
 	priorityBranches: (id: RepoId, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("priority_branches", { id }, options),
 	/**
 	 * Saves `names` as repository `id`'s priority branches, most significant first, and
-	 * returns the list as saved (repeats dropped). A name that is not a branch name, or more
-	 * than 16 names, is refused and changes nothing. When the list changed, every open tab of the
+	 * returns the list as saved (repeats dropped). An entry is a branch name or a pattern
+	 * (with `*` or `?`); one that is neither, a pattern `priority_pattern_check` refuses, or
+	 * more than 16 entries, is refused and changes nothing. When the list changed, every open tab of the
 	 * repository that is not gone is told its references changed, so its graph is rebuilt with the
 	 * list and its panel reads again; the same list again saves nothing and tells no tab. Takes no
 	 * write turn and files no step: the list is the app's, not the repository's.
 	 */
 	priorityBranchesSet: (id: RepoId, names: string[], options?: InvokeOptions) => __TAURI_INVOKE<string[]>("priority_branches_set", { id, names }, options),
+	/**
+	 * Whether `pattern` can go on a priority list: `Ok` when it can, else the reason, in a
+	 * fixed sentence that does not repeat it. The dialog asks this before it adds a pattern,
+	 * so a refusal is shown at its field; saving the list checks every entry again. Reads
+	 * nothing and runs no Git.
+	 */
+	priorityPatternCheck: (pattern: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("priority_pattern_check", { pattern }, options),
 	/**
 	 * Sets up git flow in repository `id` with `settings`, as one step that cannot be
 	 * undone; refused before anything is written when a branch or prefix will not do. Then

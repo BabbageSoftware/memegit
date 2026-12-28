@@ -1,7 +1,10 @@
 /**
  * Tests of the priority branches: the store (`priority.ts`) with its reads and saves, also
- * when presses come faster than the core answers, and the dialog (`PriorityDialog.tsx`).
+ * when presses come faster than the core answers, the patterns (held to the table the core's
+ * test reads too), and the dialog (`PriorityDialog.tsx`).
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -10,7 +13,7 @@ const notices = vi.hoisted(() => ({ notifyError: vi.fn() }));
 vi.mock("../oplog/Notice", async (actual) => ({ ...(await actual<typeof import("../oplog/Notice")>()), notifyError: notices.notifyError }));
 
 import { commands, resetBindings } from "../../test/bindings";
-import { byPriority, forgetPriority, loadPriority, priorityOf, ranked, setPriority, usePriority } from "./priority";
+import { NO_PLACE, byPriority, expand, expansionsMade, forgetPriority, isPattern, loadPriority, matches, placedOf, priorityOf, ranked, setPriority, usePriority } from "./priority";
 import { PriorityDialog } from "./PriorityDialog";
 
 const REPO = 3;
@@ -23,10 +26,10 @@ async function hold(names: string[]) {
   await act(async () => loadPriority(REPO));
 }
 
-/** Each row of the dialog's list as its words: number, name, mark. */
+/** Each row of the dialog's list as its words: number, name, mark (not the hidden description). */
 function rows(): string[] {
   return screen.getAllByRole("listitem").map((li) =>
-    [...li.querySelectorAll("span")]
+    [...li.querySelectorAll("span:not([hidden])")]
       .map((s) => s.textContent)
       .filter((t) => t)
       .join(" "),
@@ -55,6 +58,67 @@ test("byPriority puts ranked branches first and keeps the rest in order", () => 
   // The very objects given, not copies.
   const given = locals("a", "b");
   expect(byPriority(given, ["b"])[0]).toBe(given[1]);
+});
+
+describe("patterns, by the table shared with the core", () => {
+  /** `crates/core/tests/data/priority-glob.json`, which the core's test reads too. */
+  const table = JSON.parse(readFileSync(resolve(__dirname, "../../../crates/core/tests/data/priority-glob.json"), "utf8")) as {
+    match: { pattern: string; name: string; matches: boolean }[];
+    expand: { entries: string[]; locals: string[]; expected: string[] }[];
+  };
+
+  test("every match case holds", () => {
+    expect(table.match.length).toBeGreaterThanOrEqual(40);
+    for (const c of table.match) expect([c.pattern, c.name, matches(c.pattern, c.name)]).toEqual([c.pattern, c.name, c.matches]);
+  });
+
+  test("every expansion case holds, through expand and (for a list with a pattern) ranked", () => {
+    for (const c of table.expand) {
+      expect(expand(c.entries, locals(...c.locals)).map((p) => p.name)).toEqual(c.expected);
+      // A list of names only keeps `ranked`'s plain filter, untouched by patterns.
+      if (c.entries.some(isPattern)) expect(ranked(c.entries, locals(...c.locals))).toEqual(c.expected);
+    }
+  });
+
+  test("? is one Unicode scalar value, not one UTF-16 unit", () => {
+    expect(matches("?", "😀")).toBe(true);
+    expect(matches("??", "😀")).toBe(false);
+    expect(matches("?", "e\u0301")).toBe(false);
+  });
+
+  test("a pathological pattern finishes at once", () => {
+    const start = performance.now();
+    expect(matches("*a*a*a*a*a*a*a*b", "a".repeat(10_000))).toBe(false);
+    expect(performance.now() - start).toBeLessThan(50);
+  });
+
+  test("each branch is told the pattern that placed it", () => {
+    expect(expand(["main", "release/*"], locals("feature/x", "main", "release/1.0"))).toEqual([
+      { name: "main", pattern: null },
+      { name: "release/1.0", pattern: "release/*" },
+    ]);
+    expect(isPattern("release/*")).toBe(true);
+    expect(isPattern("main")).toBe(false);
+  });
+
+  test("placedOf and ranked expand once per list and branches, however often asked", () => {
+    const list = Object.freeze(["main", "release/*"]);
+    const branches = locals("main", "release/1.0");
+    const before = expansionsMade();
+    for (let i = 0; i < 50; i++) {
+      placedOf(list, branches);
+      ranked(list, branches);
+    }
+    expect(expansionsMade()).toBe(before + 1);
+    // A new references read (a new array) expands again.
+    placedOf(list, locals("main", "release/1.0"));
+    expect(expansionsMade()).toBe(before + 2);
+  });
+
+  test("byPriority puts the branches a pattern stands for first, in name order", () => {
+    const out = byPriority(locals("a", "main", "release/1.0", "release/1.1"), ["release/1.1", "release/*", "main"]);
+    expect(out.map((b) => b.name)).toEqual(["release/1.1", "release/1.0", "main", "a"]);
+  });
 });
 
 test("the store holds the list as last read, empty before, and drops it when forgotten", async () => {
@@ -218,6 +282,148 @@ test("an answer equal to the list shown tells no one and keeps the very list", a
   await hold(["develop"]);
   expect(priorityOf(REPO)).toEqual(["develop"]);
   expect(renders).toBe(before + 1);
+});
+
+describe("the dialog's patterns", () => {
+  test("a pattern row says how many branches it stands for, their names in its tooltip", async () => {
+    await hold(["main", "release/*", "nope/*"]);
+    render(<PriorityDialog repoId={REPO} locals={locals("feature/x", "main", "release/1.0", "release/1.1")} onClose={() => {}} />);
+    expect(rows()).toEqual(["1 main", "release/* 2 branches", "nope/* no branch matches"]);
+    expect(screen.getByText("2 branches").getAttribute("title")).toBe("release/1.0\nrelease/1.1");
+    for (const label of ["Move release/* up", "Move release/* down", "Remove release/* from the priority branches"]) expect(button(label)).toBeTruthy();
+    fireEvent.click(button("Remove nope/* from the priority branches"));
+    expect(commands.priorityBranchesSet).toHaveBeenLastCalledWith(REPO, ["main", "release/*"]);
+  });
+
+  test("Add a pattern asks the core, then adds it at the end", async () => {
+    await hold(["main"]);
+    render(<PriorityDialog repoId={REPO} locals={locals("main", "release/1.0")} onClose={() => {}} />);
+    expect(screen.getByText("* matches any characters, ? matches one. Example: release/*")).toBeTruthy();
+    const field = screen.getByLabelText("Add a pattern:") as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "release/*" } });
+    await act(async () => fireEvent.click(button("Add")));
+    expect(commands.priorityPatternCheck).toHaveBeenCalledWith("release/*");
+    expect(commands.priorityBranchesSet).toHaveBeenLastCalledWith(REPO, ["main", "release/*"]);
+    expect(field.value).toBe("");
+    expect(rows()).toEqual(["1 main", "release/* 1 branch"]);
+    expect(document.activeElement).toBe(field);
+  });
+
+  test("a refused pattern says why at the field, not as a notice, and saves nothing", async () => {
+    await hold(["release/*"]);
+    commands.priorityPatternCheck.mockRejectedValue({ kind: "Internal", message: "A pattern takes at most 8 wildcards (* or ?).", detail: null });
+    render(<PriorityDialog repoId={REPO} locals={locals("main")} onClose={() => {}} />);
+    const field = screen.getByLabelText("Add a pattern:") as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "*a*a*a*a*a*a*a*a*a" } });
+    await act(async () => fireEvent.submit(field.form!));
+    expect(screen.getByRole("alert").textContent).toBe("A pattern takes at most 8 wildcards (* or ?).");
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(field.value).toBe("*a*a*a*a*a*a*a*a*a");
+    expect(commands.priorityBranchesSet).not.toHaveBeenCalled();
+    expect(notices.notifyError).not.toHaveBeenCalled();
+    // Typing again clears it; the same pattern twice is refused at the field too.
+    commands.priorityPatternCheck.mockResolvedValue(null);
+    fireEvent.change(field, { target: { value: "release/*" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => fireEvent.submit(field.form!));
+    expect(screen.getByRole("alert").textContent).toBe("This pattern is already on the list.");
+    expect(commands.priorityBranchesSet).not.toHaveBeenCalled();
+  });
+
+  test("the pattern field is disabled when the list is full", async () => {
+    await hold(Array.from({ length: 16 }, (_, i) => `b${i}`));
+    render(<PriorityDialog repoId={REPO} locals={locals("main")} onClose={() => {}} />);
+    const field = screen.getByLabelText("Add a pattern:") as HTMLInputElement;
+    expect(field.disabled).toBe(true);
+    expect(field.title).toBe("The priority list is full (16 branches).");
+    expect(button("Add").disabled).toBe(true);
+  });
+
+  /** `n` branches `r/00`, `r/01`, … and `main`, in byte order. */
+  const many = (n: number) => locals("main", ...Array.from({ length: n }, (_, i) => `r/${String(i).padStart(2, "0")}`));
+
+  test("a name past the 16th place says so; a missing one says no such branch", async () => {
+    await hold(["r/*", "main", "gone"]);
+    render(<PriorityDialog repoId={REPO} locals={many(17)} onClose={() => {}} />);
+    expect(rows()).toEqual(["r/* 16 of 17 branches", "main past the 16th place", "gone no such branch"]);
+    // Nothing more can be added: it would get no place.
+    const field = screen.getByLabelText("Add a pattern:") as HTMLInputElement;
+    const picker = screen.getByLabelText("Add a branch:") as HTMLSelectElement;
+    for (const control of [field, picker]) {
+      expect(control.disabled).toBe(true);
+      expect(control.title).toBe(NO_PLACE);
+    }
+  });
+
+  test("a pattern row counts what it places of what it could take", async () => {
+    await hold(["release/1.0", "release/*", "*", "x*"]);
+    render(<PriorityDialog repoId={REPO} locals={locals("main", "release/1.0", "release/1.1")} onClose={() => {}} />);
+    // `release/*` cannot take the named release/1.0; `*` takes only main; `x*` matches nothing.
+    expect(rows()).toEqual(["1 release/1.0", "release/* 1 branch", "* 1 branch", "x* no branch matches"]);
+    cleanup();
+    await hold(["*", "release/*"]);
+    render(<PriorityDialog repoId={REPO} locals={locals("main", "release/1.0")} onClose={() => {}} />);
+    expect(rows()).toEqual(["* 2 branches", "release/* 0 branches"]);
+  });
+
+  test("the picker leaves out the branches a pattern places", async () => {
+    await hold(["main", "release/*"]);
+    render(<PriorityDialog repoId={REPO} locals={locals("feature/x", "main", "release/1.0")} onClose={() => {}} />);
+    const options = [...(screen.getByLabelText("Add a branch:") as HTMLSelectElement).options].map((o) => o.value);
+    expect(options).toEqual(["", "feature/x"]);
+  });
+
+  test("a pattern row's buttons are described by the names it places", async () => {
+    await hold(["release/*"]);
+    render(<PriorityDialog repoId={REPO} locals={locals("main", "release/1.0", "release/1.1")} onClose={() => {}} />);
+    for (const label of ["Move release/* up", "Move release/* down", "Remove release/* from the priority branches"]) {
+      const id = button(label).getAttribute("aria-describedby")!;
+      expect(document.getElementById(id)!.textContent).toBe("Stands for release/1.0, release/1.1");
+    }
+  });
+
+  test("the same refusal twice is a new alert each time", async () => {
+    await hold(["release/*"]);
+    render(<PriorityDialog repoId={REPO} locals={locals("main")} onClose={() => {}} />);
+    const field = screen.getByLabelText("Add a pattern:") as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "release/*" } });
+    await act(async () => fireEvent.submit(field.form!));
+    const first = screen.getByRole("alert");
+    await act(async () => fireEvent.submit(field.form!));
+    const second = screen.getByRole("alert");
+    expect(second.textContent).toBe("This pattern is already on the list.");
+    expect(second).not.toBe(first);
+  });
+
+  test("a pattern the list has no room for once the core answered is refused at the field", async () => {
+    await hold(Array.from({ length: 15 }, (_, i) => `b${i}`));
+    let answer = (_: null) => {};
+    commands.priorityPatternCheck.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    render(<PriorityDialog repoId={REPO} locals={locals("main")} onClose={() => {}} />);
+    const field = screen.getByLabelText("Add a pattern:") as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "x/*" } });
+    fireEvent.submit(field.form!);
+    await act(async () => setPriority(REPO, [...priorityOf(REPO), "b15"]));
+    await act(async () => answer(null));
+    expect(screen.getByRole("alert").textContent).toBe("The priority list is full (16 branches).");
+    expect(priorityOf(REPO)).not.toContain("x/*");
+  });
+
+  test("typing in the pattern field expands the list no more", async () => {
+    await hold(["main", "release/*"]);
+    const branches = locals("main", "release/1.0");
+    render(<PriorityDialog repoId={REPO} locals={branches} onClose={() => {}} />);
+    const before = expansionsMade();
+    const field = screen.getByLabelText("Add a pattern:") as HTMLInputElement;
+    for (const value of ["r", "re", "rel", "rele", "relea"]) fireEvent.change(field, { target: { value } });
+    expect(expansionsMade()).toBe(before);
+  });
+
+  test("names take their number from the expanded list", async () => {
+    await hold(["release/*", "main"]);
+    render(<PriorityDialog repoId={REPO} locals={locals("main", "release/1.0", "release/1.1")} onClose={() => {}} />);
+    expect(rows()).toEqual(["release/* 2 branches", "3 main"]);
+  });
 });
 
 describe("presses faster than the core answers", () => {
