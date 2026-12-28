@@ -7,13 +7,13 @@ open repository's Git flow settings are a section of their own. The check takes 
 fifteen minutes. Tick each box when you see what it describes. If something looks
 different, write down what you saw next to the step.
 
-Everything memegit writes goes into `/tmp/mg18-settings`, which the steps make and delete.
+Everything GitPerseus writes goes into `/tmp/mg18-settings`, which the steps make and delete.
 Nothing here contacts GitHub unless you press a GitHub button yourself.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see `README.md`).
-  The app is `target/release/bundle/macos/memegit.app`. Revert `src-tauri/Cargo.toml`
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see `README.md`).
+  The app is `target/release/bundle/macos/GitPerseus.app`. Revert `src-tauri/Cargo.toml`
   afterwards if the build changed it.
 - A test repository:
 
@@ -24,7 +24,7 @@ You need:
 
 ## With no repository open
 
-1. [ ] Start memegit with no tab open (close any tabs). Press the gear (`Settings`) in the
+1. [ ] Start GitPerseus with no tab open (close any tabs). Press the gear (`Settings`) in the
    tab bar. The settings fill the whole window. On the left: `Close` with an arrow, then
    the heading `Preferences` with `General`, `Appearance` and `GitHub`, each with its icon.
    There is no `This repository` group.

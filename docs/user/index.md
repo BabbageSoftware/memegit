@@ -1,6 +1,6 @@
-# memegit user guide
+# GitPerseus user guide
 
-memegit is a Git client for Windows and macOS.
+GitPerseus is a Git client for Windows and macOS.
 It shows each repository in its own tab, with its history as a graph, its working changes and a
 terminal.
 Writes run real Git commands that you can read in the operation log, and most of them can be
@@ -8,7 +8,7 @@ undone with ⌘Z (Ctrl+Z on Windows and Linux).
 
 ## Start
 
-- [Installing memegit](installing.md): download and install memegit, and verify a download.
+- [Installing GitPerseus](installing.md): download and install GitPerseus, and verify a download.
 - [Getting started](getting-started.md): open, create or clone a repository, and find your way
   around the window.
 - [Settings](settings.md): auto fetch, how many commits load, merging, the default pull,
@@ -40,7 +40,7 @@ undone with ⌘Z (Ctrl+Z on Windows and Linux).
 - [Merging](merging.md): merge one branch into another.
 - [Rebase](rebase.md): rebase a branch, and rebase interactively.
 - [Conflicts](conflicts.md): resolve conflicts, then continue, skip or abort.
-- [Automatic resolution](auto-resolve.md): conflicts memegit can resolve for you.
+- [Automatic resolution](auto-resolve.md): conflicts GitPerseus can resolve for you.
 - [Git flow](git-flow.md): feature, release and hotfix branches.
 - [Worktrees](worktrees.md): check out more than one branch at a time.
 

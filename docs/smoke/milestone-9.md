@@ -11,8 +11,8 @@ next to the step.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/GitPerseus.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
 - The large fixture for section 6: in the project folder, `npm run fixtures` (it builds
@@ -23,7 +23,7 @@ You need:
   settings are not used or changed.
 
   ```sh
-  mkdir -p ~/Desktop/memegit-smoke-9 && cd ~/Desktop/memegit-smoke-9
+  mkdir -p ~/Desktop/perseus-smoke-9 && cd ~/Desktop/perseus-smoke-9
 
   # work: a branch with an upstream, ahead 1 and behind 1, other branches and authors.
   git init -q --bare -b main origin.git
@@ -99,7 +99,7 @@ You need:
 
 ## 2. Each scope against Git
 
-Open a Terminal in `~/Desktop/memegit-smoke-9/work` for the `git` commands. Set the
+Open a Terminal in `~/Desktop/perseus-smoke-9/work` for the `git` commands. Set the
 limit to `1000` in Settings first if it is not. `work` is far below it, so "limited to the
 newest N" changes nothing in steps 1 to 4; steps 5 to 7 check the limit.
 
@@ -162,7 +162,7 @@ newest N" changes nothing in steps 1 to 4; steps 5 to 7 check the limit.
 ## 4. Mine without `user.email`
 
 1. [ ] In the `work` Terminal run `git config user.email ""` (an empty value in the
-   repository hides your global one). In memegit close the `work` tab (its ×) and open
+   repository hides your global one). In GitPerseus close the `work` tab (its ×) and open
    `work` again. **Mine** is dimmed; hovering it shows the tooltip "Set user.email in
    Git to see your commits."; clicking it changes nothing. With VoiceOver on (Cmd+F5),
    move the VoiceOver cursor (Ctrl+Option+Right) onto **Mine**: after its name it reads
@@ -214,7 +214,7 @@ newest N" changes nothing in steps 1 to 4; steps 5 to 7 check the limit.
 ## 7. A rebase in Current branch
 
 1. [ ] In `work`, click **Current branch** (Local work, Remote work, Ann on main, Start).
-   In memegit's terminal panel run `git rebase origin/main`: it stops on a conflict in
+   In GitPerseus's terminal panel run `git rebase origin/main`: it stops on a conflict in
    `a.txt`. The graph now shows the history of `HEAD` alone: Remote work, Ann on main,
    Start; Local work is not shown, and the chip is still **Current branch**.
 2. [ ] Run `git rebase --abort` in the terminal panel: the graph again shows Local work,
@@ -225,7 +225,7 @@ newest N" changes nothing in steps 1 to 4; steps 5 to 7 check the limit.
 1. [ ] Close the `long` tab. With `work` in **Current branch**, open `long` again: its
    tab starts in **All**. Click **Mine** in `long`. Switch to the `work` tab: still **Current
    branch**. Switch back: still **Mine**.
-2. [ ] Quit memegit (Cmd+Q) and start it again. Open both repositories if they are not
+2. [ ] Quit GitPerseus (Cmd+Q) and start it again. Open both repositories if they are not
    open: each tab's chip is **All**.
 
 ## 9. The palette
@@ -266,4 +266,4 @@ Open `mine` in a tab, with the limit at `1000`.
    100". Clear the search field, click **All**, and set the limit back to `1000`.
 
 When done: in **Settings** put **Commits loaded per repository** back to the number you
-wrote down, quit memegit and delete `~/Desktop/memegit-smoke-9`.
+wrote down, quit GitPerseus and delete `~/Desktop/perseus-smoke-9`.

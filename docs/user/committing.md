@@ -10,7 +10,7 @@ The commit box sits under the lists of [working changes](working-changes.md).
 3. Optionally, type more in the **Description** field.
 4. Choose **Commit**.
 
-memegit sends the summary, then a blank line and the description when there is one.
+GitPerseus sends the summary, then a blank line and the description when there is one.
 Git's hooks run as they do on the command line.
 Your Git setting `commit.cleanup` applies.
 Signing applies when your Git setup signs commits.
@@ -31,12 +31,12 @@ No key makes the commit: you always choose **Commit**.
 A counter beside the summary shows how many of 72 characters are left.
 Past 72 it goes below zero and turns red.
 An emoji, and some other characters, count as two.
-memegit never refuses a long summary.
+GitPerseus never refuses a long summary.
 72 characters is the length Git's tools show in full.
 
 ## Paste a whole message
 
-If you paste text of several lines into **Summary** while **Description** is empty, memegit
+If you paste text of several lines into **Summary** while **Description** is empty, GitPerseus
 splits it.
 The first line becomes the summary, and the rest the description.
 
@@ -88,7 +88,7 @@ then commit again."
 Run those two commands in the [terminal](terminal.md) with your own name and email.
 
 When signing cannot ask for your key's passphrase, the message adds "Install a graphical pinentry
-(for example pinentry-mac) to sign commits from memegit."
+(for example pinentry-mac) to sign commits from GitPerseus."
 
 If you see "The commit was made, but HEAD could not be read.", the commit exists.
 Look at the graph before you commit again.

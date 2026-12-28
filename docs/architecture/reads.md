@@ -8,7 +8,7 @@ itself, what it caps, and what it keeps between calls.
 
 The module comment of `crates/core/src/read/mod.rs` sets the ground rules:
 
-- Reads are made in-process with `gix`. Inside memegit they never start a program the
+- Reads are made in-process with `gix`. Inside GitPerseus they never start a program the
   repository's configuration names: diffs clear every filter driver and use no text conversion or
   diff program, and the status of a repository that configures a filter driver is not read
   in-process at all.
@@ -92,7 +92,7 @@ It has two routes (`StatusRoute`), chosen on one handle that reads the configura
     matched against every entry a walk visits. A top level with more entries is walked whole by
     one walk, and a split that would pass the limit is not made.
 - `Git` when a filter driver is configured. Reading the working tree in-process would run the
-  driver's program inside memegit, so `git status --porcelain=v2 -z` reads it instead, with the
+  driver's program inside GitPerseus, so `git status --porcelain=v2 -z` reads it instead, with the
   environment `git` children get (the login shell's, where tools such as `git-lfs` are found) and
   Git's own trust rules. It is stopped after `GIT_STATUS_TIMEOUT` = 10 s.
 
@@ -100,7 +100,7 @@ An error's detail is redacted (`redacted`): it can hold Git's output or a filter
 may name an address with credentials.
 
 What it keeps: nothing between calls. When no operation is in progress it calls
-`rebase_interactive::forget_leftover`, which removes the folder `<git dir>/memegit-rebase` if the
+`rebase_interactive::forget_leftover`, which removes the folder `<git dir>/perseus-rebase` if the
 writer remembered one left by an app killed during an interactive rebase. That removal is the one
 file change any read makes.
 
@@ -111,7 +111,7 @@ so every caller gets a status read after its call was made, and no repository ha
 waiting. A panic in a run becomes "A repository read stopped unexpectedly." so the runs queued
 behind it still end. The interface coalesces too ([state-and-events.md](state-and-events.md)).
 
-Gate: `cargo bench -p memegit-core --bench status -- --gate` fails unless `status` takes under
+Gate: `cargo bench -p perseus-core --bench status -- --gate` fails unless `status` takes under
 150 ms (`GATE`, median of 15 timed runs) on the 50,000-file fixture (`target/fixtures/tree`, 200
 files modified).
 
@@ -147,7 +147,7 @@ changed since (`stage_lines` takes the stamp; see [writes.md](writes.md)).
 
 What it keeps: the rename cache below, nothing else.
 
-Gate: `cargo bench -p memegit-core --bench diff -- --gate` fails unless `commit_file` on the
+Gate: `cargo bench -p perseus-core --bench diff -- --gate` fails unless `commit_file` on the
 2,000-line change of the commit tagged `fixture/diff-2000` takes under 80 ms (`GATE`, median of
 20 runs). The app is held to a 2,000-line diff shown in under 150 ms by `scripts/measure-scroll.sh`
 (`diff_ms`).
@@ -286,7 +286,7 @@ A merge is forecast as the settings say it runs: the command passes `AppState::f
 one source for both the forecast and the merge, "so the preview and the result cannot disagree".
 `merge.ff` is not read: the app's merge passes `--no-ff` or `--ff`.
 
-Gate: `cargo bench -p memegit-core --bench forecast -- --gate` fails unless a merge 50 first-parent
+Gate: `cargo bench -p perseus-core --bench forecast -- --gate` fails unless a merge 50 first-parent
 steps below HEAD takes under 5 ms (`NEAR_MS`) and a merge and a cherry-pick of the root commit
 (past the walk's limit) each take under 50 ms (`FAR_MS`), medians of 21 calls on the 100,000-commit
 fixture.
@@ -385,7 +385,7 @@ default; debug build, 2026-12-27, Apple silicon): a history page about 12–14 m
 
 - A read writes no index, reference or object and takes no write turn. Its one file change is
   the status read's `forget_leftover`.
-- Inside memegit, a read starts no program the repository names. The `git status` route is the one
+- Inside GitPerseus, a read starts no program the repository names. The `git status` route is the one
   place such a program runs, inside Git.
 - Every read over history is bounded: by a cap here, or, for the branch counts and the pull request
   standing, by where the two histories diverge, which has no cap. The status reads the whole

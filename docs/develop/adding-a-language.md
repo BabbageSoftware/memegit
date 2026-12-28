@@ -32,7 +32,7 @@ parses (`parses` counts no tree as not parsing), so every file of that kind is l
 ## What a new language needs
 
 1. **The grammar.** Add its `lang-*` feature to the `features` list of `[dependencies.sem-core]`
-   in `vendor/weave-core/Cargo.toml`, beside `grammar-core`, and keep the `memegit:` comment
+   in `vendor/weave-core/Cargo.toml`, beside `grammar-core`, and keep the `perseus:` comment
    there true. A data format with a parser already in the build may need no grammar; give it a
    `Lang` value of its own and a branch in `parses`.
 2. **The lock file.** The grammar crate, and what it brings, are new packages in `Cargo.lock`.
@@ -92,7 +92,7 @@ Add the case's name to one of the lists in `crates/core/tests/it/auto_resolve.rs
 - `LEFT`: each case with the `LeftReason` it is left for.
 
 `the_table_of_every_case` runs every folder and prints its outcome
-(`cargo test -p memegit-core --test it the_table_of_every_case -- --nocapture`). It does not fail
+(`cargo test -p perseus-core --test it the_table_of_every_case -- --nocapture`). It does not fail
 for a case missing from both lists, so add the name by hand.
 `gits_own_merge_matches_the_working_file_of_every_trial_case` in `auto_resolve_git.rs` puts every
 folder in one repository (at `cases/<case>/<path>`), stops it by a merge, a rebase and a
@@ -114,10 +114,10 @@ For a new language, add at least:
 From the repository root:
 
 ```sh
-cargo test -p memegit-core --lib resolve
-cargo test -p memegit-core --test it auto_resolve
-cargo test -p memegit-core --test auto_resolve_cache
-cargo bench -p memegit-core --bench auto_resolve -- --gate
+cargo test -p perseus-core --lib resolve
+cargo test -p perseus-core --test it auto_resolve
+cargo test -p perseus-core --test auto_resolve_cache
+cargo bench -p perseus-core --bench auto_resolve -- --gate
 ```
 
 - `--lib resolve`: the unit tests of the rules in `pure.rs` and `ops.rs`.

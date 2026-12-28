@@ -10,8 +10,8 @@ different, write down what you saw next to the step.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/GitPerseus.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
 - VoiceOver (Cmd+F5) for section 5.

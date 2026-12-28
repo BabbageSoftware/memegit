@@ -7,13 +7,13 @@ looks different, write down what you saw next to the step.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/GitPerseus.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
 - A small repository of your own with at least two commits, a second branch `feat`, a
   tag, one stash and one changed file. Make it in a folder for this session:
-  `mkdir -p ~/Desktop/memegit-smoke-7`. Delete the folder at the end.
+  `mkdir -p ~/Desktop/perseus-smoke-7`. Delete the folder at the end.
 - A repository with a remote you may fetch from, for the fetch step (it may be the same).
 - The large repository `target/fixtures/history` from the project, with the commit
   limit in Settings at 1,000. Do not commit in it.
@@ -93,7 +93,7 @@ You need:
 ## 6. The status bar
 
 1. [ ] Make a command fail: in the small repository (it has no remote), run
-   `git remote add origin /nonexistent` in a terminal, then press **Push** in memegit.
+   `git remote add origin /nonexistent` in a terminal, then press **Push** in GitPerseus.
    The receipt at the bottom shows the push in red with `exit 128` (Git's code for a
    remote it cannot reach). Click it: the operation log opens at that entry. Then run
    `git remote remove origin`.
@@ -112,4 +112,4 @@ You need:
 6. [ ] With VoiceOver on, move to the status bar's branch: it is read as "main, 1
    ahead, 0 behind", not as arrows.
 
-When done: quit memegit and delete `~/Desktop/memegit-smoke-7`.
+When done: quit GitPerseus and delete `~/Desktop/perseus-smoke-7`.

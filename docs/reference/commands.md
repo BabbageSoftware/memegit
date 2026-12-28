@@ -106,7 +106,7 @@ These writes do not report their change themselves:
   `Refs`) once the file system has been quiet for 100 ms (`QUIET`), or after 500 ms of continuous
   changes (`MAX_WAIT`).
 - `undoDrop`: the repository's working files, index and references do not change; the drop
-  deletes only that step's saved copies under `<git dir>/memegit/undo/`. The timeline change
+  deletes only that step's saved copies under `<git dir>/perseus/undo/`. The timeline change
   arrives as `StepsChanged`.
 - `githubFork` that failed or was cancelled: the remote is added last, so nothing changed.
 - `githubCreate` publishing an open repository that stops before its push: the remote added (and
@@ -180,7 +180,7 @@ before anything is read: empty, absolute, a NUL byte, or a component that is emp
 `.git` is refused as `PathOutsideRepo` with `"PATH" is outside the repository.` `forecast` takes a
 full reference name or a full commit id and uses the merge fast-forward setting held by the app
 (`AppState::fast_forward`). `rebaseList` refuses a range of more than 200 commits (`MAX_COMMITS`:
-`That is more than 200 commits. memegit rebases up to 200 interactively.`), a merge in the range, a
+`That is more than 200 commits. GitPerseus rebases up to 200 interactively.`), a merge in the range, a
 detached HEAD, a commit not on the current branch (`That commit is not on the current branch.`) and
 an operation in progress
 ([reads.md](../architecture/reads.md#the-other-reads)).
@@ -234,7 +234,7 @@ and discards nothing when one is outside the repository, reached through a symbo
 neither tracked nor present, a tracked file that is now a folder, a tracked submodule that is now a
 file or symbolic link, a separate repository, or a path it could not look at
 ([security.md](../architecture/security.md#what-a-removal-may-take)). It also discards nothing
-when a path is a checked-out submodule: `memegit does not change files inside a submodule. Open
+when a path is a checked-out submodule: `GitPerseus does not change files inside a submodule. Open
 the submodule as its own repository to discard changes there. Nothing was discarded.` A discard whose confirmation
 promised undo is refused when what undo needs cannot be kept
 ([undo.md](../architecture/undo.md#confirmations-and-promises)).
@@ -263,7 +263,7 @@ write a message first.`, and says `Nothing is staged to commit; stage changes fi
 committed nothing ([writes.md](../architecture/writes.md#commit_ops)). `oid` must be a full commit
 id (`"OID" is not a full commit id.`) of a commit in the repository (`There is no commit ID in this
 repository.`). A cherry-pick or revert of a merge commit is refused, ID being its first 10 digits:
-`Commit ID is a merge commit. memegit cannot ACTION a merge commit, because that needs a choice of
+`Commit ID is a merge commit. GitPerseus cannot ACTION a merge commit, because that needs a choice of
 which parent to compare it with.` These are refused while an operation is stopped: `cherryPick`,
 `cherryPickRun`, `revert`, `merge`, `flowMerge`, `rebase`, `rebaseInteractive`, `stashApply`,
 `stashPop`, and `pull` (with `pullBranch` of the current branch). The refusal is `A OPERATION is in
@@ -475,7 +475,7 @@ Refusals and checks:
   backslash or a control character, a side that deleted the file, a symbolic link or submodule on
   a side, a tool that runs in a terminal, a tool whose program is certainly not there, and no tool
   set: `No merge tool is set in your Git
-  settings (merge.tool), or its name is not one memegit accepts.` The tool's name comes from the
+  settings (merge.tool), or its name is not one GitPerseus accepts.` The tool's name comes from the
   settings, read by the core; `tool` is only compared with it: `Your Git settings now name TOOL as
   the merge tool. Open the file in TOOL to use it.`
   ([writes.md](../architecture/writes.md#merge_tool_ops)).
@@ -516,7 +516,7 @@ Refusals and checks:
 | `pushTag` | `id`, `name`, `opId` | `null` | step, no undo | Pushes tag `name` to the active remote, not forced. |
 | `deleteRemoteBranch` | `id`, `remote`, `name`, `seenOid`, `opId` | `null` | step, no undo | Deletes branch `name` on `remote` with a lease on `seenOid`, the commit the interface showed for `REMOTE/NAME`. |
 | `remoteAdd` | `id`, `name`, `url`, `opId?` | `null` | step | Adds remote `name` with a GitHub address. Nothing is fetched. |
-| `remoteSetActive` | `id`, `name`, `opId?` | `null` | step | Makes remote `name` the active remote (`memegit.activeRemote`), the one a first push and pull requests default to. |
+| `remoteSetActive` | `id`, `name`, `opId?` | `null` | step | Makes remote `name` the active remote (`perseus.activeRemote`), the one a first push and pull requests default to. |
 | `remoteRename` | `id`, `old`, `_new`, `opId?` | `null` | step | Renames a remote (`git remote rename`); its branches, the upstreams naming it and the active remote follow. |
 | `remoteSetAddress` | `id`, `name`, `url`, `opId?` | `null` | step | Points a remote at a GitHub address (`git remote set-url`). A separate push address is left as it is. |
 | `remoteLook` | `id`, `name` | `RemoteLook` | read | What removing the remote takes away, looked at now, in-process. |
@@ -565,7 +565,7 @@ Refusals and checks:
 - `remoteRename`, `remoteSetAddress` and `remoteRemove` refuse, inside their turn, a name that is
   not one `git remote` lists, a name that starts with `-`, and a remote set up outside the
   repository's own configuration file (`The remote "NAME" is set up outside this repository's own
-  settings; memegit changes only this repository's.`)
+  settings; GitPerseus changes only this repository's.`)
   ([writes.md](../architecture/writes.md#remote_manage)). `remoteLook` checks nothing and runs no
   Git: it reads in-process, and a name that is not a remote gets an empty look.
 - Several remote-name refusals have a second form without the name, used for a name that may hold a
@@ -633,8 +633,8 @@ fingerprint.
 | `githubFork` | `id`, `remote`, `name`, `opId` | `GithubForked` | GitHub; step | Forks the remote's GitHub repository into the account, waits for it (up to 30 s) and adds it as remote `name`. The active remote does not change. |
 | `githubRelated` | `id` | `Related` | GitHub | The repository this one's GitHub repository was forked from and its first 100 forks. Empty, with no request, when there is no GitHub remote or no account that can list. |
 | `githubOpen` | `id`, `what: Open` | `null` | app | Opens a remote's repository, a branch or a commit on GitHub in the browser, the address built by the core from checked parts. |
-| `githubAccessOpen` | `id`, `remote` | `boolean` | app | Opens the page of the access finding held for remote `remote` (`crate::access`): memegit's access page in the person's GitHub settings, the organisation's sign-on page, or the repository's page, and answers `true`. `remote` is only compared with the names the marks are held by; with none held for it, opens nothing and answers `false`. The address is built by `GithubPage` from the app's own mark. |
-| `githubAppAccessOpen` | | `null` | app | Opens memegit's access page in the person's GitHub settings (`https://github.com/settings/connections/applications/<client id>`), for the repository list's **Grant access on GitHub**. |
+| `githubAccessOpen` | `id`, `remote` | `boolean` | app | Opens the page of the access finding held for remote `remote` (`crate::access`): GitPerseus's access page in the person's GitHub settings, the organisation's sign-on page, or the repository's page, and answers `true`. `remote` is only compared with the names the marks are held by; with none held for it, opens nothing and answers `false`. The address is built by `GithubPage` from the app's own mark. |
+| `githubAppAccessOpen` | | `null` | app | Opens GitPerseus's access page in the person's GitHub settings (`https://github.com/settings/connections/applications/<client id>`), for the repository list's **Grant access on GitHub**. |
 
 `githubConnectStart` and `githubReposStart` are synchronous on purpose, so starts and cancels run in
 the order the interface sent them; neither reads the Keychain or makes a request itself. Both refuse
@@ -681,7 +681,7 @@ Refusals and checks:
   name that is not valid, or a commit id that is not 40 or 64 hexadecimal digits, is refused with
   `This cannot be opened on GitHub.`
 - `githubGenerateKey` refuses with no sign-in (`Connect to GitHub first.`), while a key is being
-  made (`An SSH key is already being made.`), and in measurement mode (`This run of memegit keeps no
+  made (`An SSH key is already being made.`), and in measurement mode (`This run of GitPerseus keeps no
   files.`).
 
 ## Pull requests
@@ -738,11 +738,11 @@ Refusals and checks:
   sentence; with no parent held: `The repository this one was forked from is not known. Refresh the
   pull requests, then try again.`
 - `prCheckout` and `prMerge` act on `number` only when the held list has it for the repository,
-  remote and account as they are now: `This pull request is not in the list memegit holds. Refresh
+  remote and account as they are now: `This pull request is not in the list GitPerseus holds. Refresh
   and look again.` The head, its commit and the base used are the held ones.
 - `prMerge` refuses a stale list or a `headOid` that differs from the held head, a draft (`This is
   a draft.`) and a method the repository does not allow.
-- `prOpen` refuses a number the core does not hold: `This pull request is not one memegit knows for
+- `prOpen` refuses a number the core does not hold: `This pull request is not one GitPerseus knows for
   this branch.` `prOpenList` refuses a repository whose pull requests are not on GitHub.
 
 ## Worktrees
@@ -814,7 +814,7 @@ the checks and what each kind's undo does are on [undo.md](../architecture/undo.
 | `stepsList` | `id` | `StepList` | read | The repository's steps, newest first, and what Cmd+Z means there. |
 | `undoPlan` | `id` | `UndoPlan` | read | What undoing the step Cmd+Z means would do, with every check run; or why it cannot be done. |
 | `undoRun` | `id`, `step: number`, `opId?` | `UndoDone` | step, no undo | Undoes step `step`, or finishes its undo, when it is still what Cmd+Z means. The checks run again first; a refusal changes nothing. |
-| `undoDrop` | `id`, `step: number`, `givesUp: string[]`, `givesUpStaging: boolean`, `opId?` | `null` | turn | Drops a partly undone step whose finish cannot be checked; it can then no longer be undone. The working files, index and references do not change; the step's saved copies (`<git dir>/memegit/undo/`) are deleted, and the content and staging area it had not put back are given up. |
+| `undoDrop` | `id`, `step: number`, `givesUp: string[]`, `givesUpStaging: boolean`, `opId?` | `null` | turn | Drops a partly undone step whose finish cannot be checked; it can then no longer be undone. The working files, index and references do not change; the step's saved copies (`<git dir>/perseus/undo/`) are deleted, and the content and staging area it had not put back are given up. |
 | `undoCover` | `id`, `request: CoverRequest` | `Cover` | app | Whether the write a confirmation asks about (a discard, a hard reset, a change of references) will be undoable. A yes is kept as a promise for that write. |
 
 An undo is itself a step, of kind `Undo`, which cannot be undone (`An undo cannot be undone.`).
@@ -864,7 +864,7 @@ longer open.`
 | `settingsSetPullMode` | `mode: PullMode` | `null` | app | Saves how a pull joins the upstream when the person does not choose. |
 | `settingsSetAutoResolveConflicts` | `on: boolean` | `null` | app | Saves whether the conflicted files of an operation the app ran are resolved automatically when it stops. The interface reads it through `settingsGet` at each stop; no command takes it. |
 | `settingsSetAutoFetchSeconds` | `seconds: number` | `number` | app | Saves the time between background fetches (0: off; anything else kept from 10 to 3600) and returns the value saved. The timer uses it at once. |
-| `shellEnvFallback` | | `string` or `null` | read | Waits for the login shell's environment lookup, then says why Git runs with the environment memegit was started with instead; `null` when it does not, or when Git was not found. |
+| `shellEnvFallback` | | `string` or `null` | read | Waits for the login shell's environment lookup, then says why Git runs with the environment GitPerseus was started with instead; `null` when it does not, or when Git was not found. |
 | `promptHelperMissing` | | `string` or `null` | read | Why Git cannot ask for a password or passphrase in this run; `null` when prompts work. |
 | `previewTemplates` | | `PreviewTemplate[]` | read | The Git command template of each write variant, for the interface's previews. |
 | `oplogList` | | `OpLogEntry[]` | read | The kept operation log entries, oldest first. New ones arrive as `OpLogAdded`. |
@@ -883,7 +883,7 @@ refusing it.
 
 ## Measurement
 
-`src-tauri/src/measure.rs`. These two exist for the speed scripts' measurement mode (`memegit
+`src-tauri/src/measure.rs`. These two exist for the speed scripts' measurement mode (`GitPerseus
 --measure <out.json> …`). They are compiled into every build and registered like the others; they
 do something only when the app was started with `--measure`. No command is behind a Cargo feature
 or a `cfg` attribute.

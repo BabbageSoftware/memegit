@@ -11,8 +11,8 @@ the owner only, never by a builder.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see `README.md`).
-  Start `target/release/bundle/macos/memegit.app` from Finder or the Dock, not from a
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see `README.md`).
+  Start `target/release/bundle/macos/GitPerseus.app` from Finder or the Dock, not from a
   terminal. Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
 - A throwaway repository of your own on GitHub, `smoke-pr`, with a `main` and a `develop`
   branch, at least two collaborators who can be assigned (a second account of yours will
@@ -20,21 +20,21 @@ You need:
   own:
 
   ```sh
-  mkdir -p ~/memegit-smoke-15 && cd ~/memegit-smoke-15
+  mkdir -p ~/perseus-smoke-15 && cd ~/perseus-smoke-15
   git clone git@github.com:YOU/smoke-pr.git && cd smoke-pr
   git config user.name "Smoke Test" && git config user.email "smoke@example.invalid"
   ```
 
-  Open `~/memegit-smoke-15/smoke-pr` in memegit.
-- For Part 1, step 3: a second GitHub account that signed in to memegit before it asked
+  Open `~/perseus-smoke-15/smoke-pr` in GitPerseus.
+- For Part 1, step 3: a second GitHub account that signed in to GitPerseus before it asked
   for the `repo` permission, or the way to revoke and re-grant it (Settings, Applications
   on github.com).
 - For Part 4, step 7: a repository of an organisation that restricts third-party
-  applications and has not approved memegit, cloned the same way.
+  applications and has not approved GitPerseus, cloned the same way.
 - For Part 4, step 10 (optional): an account of an enterprise with managed users, whose
   login has the shape `name_shortcode`, and a repository of its enterprise.
 
-At the end, delete the throwaway repository on GitHub and `~/memegit-smoke-15`.
+At the end, delete the throwaway repository on GitHub and `~/perseus-smoke-15`.
 
 ## Part 1. Starting it
 
@@ -65,7 +65,7 @@ At the end, delete the throwaway repository on GitHub and `~/memegit-smoke-15`.
 9. [ ] Start a fetch and, while it runs, open the palette. **See** the entry disabled with
    the fetch's own reason (`Wait for “Fetching smoke-pr” to finish`).
 10. [ ] Open the palette and the menus a few times. **See** no request to GitHub (Activity
-    Monitor's Network tab for memegit stays flat) until the entry is chosen.
+    Monitor's Network tab for GitPerseus stays flat) until the entry is chosen.
 
 ## Part 2. The dialog
 
@@ -167,16 +167,16 @@ At the end, delete the throwaway repository on GitHub and `~/memegit-smoke-15`.
 4. [ ] **Drafts not taken.** On a private repository of a free account, tick `Draft` and
    create. **See** `This repository does not take draft pull requests. Untick Draft and try
    again.`
-5. [ ] **Signed out meanwhile.** Revoke memegit's access on github.com, then create.
+5. [ ] **Signed out meanwhile.** Revoke GitPerseus's access on github.com, then create.
    **See** `Sign in to GitHub again.`, and the palette entry then read `Sign in to GitHub to
    create pull requests…`.
 6. [ ] **No network.** Turn Wi-Fi off after the dialog has loaded and press the button.
    **See** `Could not reach GitHub. Try again.` (or the push's own error when there was a
    push), and the dialog open with every field as it was.
-7. [ ] **An organisation that has not approved memegit.** In the organisation's repository
+7. [ ] **An organisation that has not approved GitPerseus.** In the organisation's repository
    (see "You need"), open the dialog. **See** the three lists fail with their sentences.
    Press the button. **See** `GitHub did not allow this. The repository's organization may
-   need to approve memegit, or your account may not have access.`
+   need to approve GitPerseus, or your account may not have access.`
 8. [ ] **Follow-ups that fail.** Choose as reviewer a collaborator, then remove their access
    on github.com before pressing the button. **See** the dialog close and `Pull request #N
    was created, but its reviewers could not be requested.` with `Open on GitHub`.

@@ -8,13 +8,13 @@ different, write down what you saw next to the step.
 
 Each step is one thing to do and one thing to see. Sections 1 to 9 contact nothing: no step
 fetches, pulls or pushes. Sections 10 and 11 need a real GitHub sign-in and do contact
-GitHub; they are marked so. The addresses are GitHub addresses only because memegit accepts no
+GitHub; they are marked so. The addresses are GitHub addresses only because GitPerseus accepts no
 others.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). Start `target/release/bundle/macos/memegit.app` from Finder or the Dock,
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). Start `target/release/bundle/macos/GitPerseus.app` from Finder or the Dock,
   not from a terminal. Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
 - A small repository made for this session, in a folder of its own. Copy these lines into
   Terminal as they are. They set the repository's own `user.name` and `user.email`, so your
@@ -22,7 +22,7 @@ You need:
   nothing is fetched. The token in `tokened` is made up.
 
   ```sh
-  mkdir -p ~/memegit-smoke-13 && cd ~/memegit-smoke-13
+  mkdir -p ~/perseus-smoke-13 && cd ~/perseus-smoke-13
   git init -q -b main app && cd app
   git config user.name "Smoke Test" && git config user.email "smoke@example.invalid"
   echo one > a.txt && git add a.txt && git commit -qm "First"
@@ -39,11 +39,11 @@ You need:
   git branch -u upstream/feature/login feature/login
   ```
 
-- When you are done: `rm -rf ~/memegit-smoke-13`.
+- When you are done: `rm -rf ~/perseus-smoke-13`.
 
 ## 1. The remote line
 
-1. [ ] Open `~/memegit-smoke-13/app` in memegit. Under REMOTE there are three lines:
+1. [ ] Open `~/perseus-smoke-13/app` in GitPerseus. Under REMOTE there are three lines:
    `origin` (with `active`), `upstream` and `tokened`.
 2. [ ] Hover `origin`: the tip is `git@github.com:example/app.git`. Hover `upstream`: the
    tip is `https://github.com/example-up/app.git`.
@@ -79,8 +79,8 @@ You need:
 1. [ ] Rename `origin` to `web` from its menu. REMOTE shows `web` with `active` (without
    a choice written down, `tokened` would have become the active remote: it comes first by
    name once there is no `origin`).
-2. [ ] In Terminal: `git config memegit.activeRemote` prints `web`.
-3. [ ] Undo it. `origin` is back and `active`; `git config memegit.activeRemote` prints
+2. [ ] In Terminal: `git config perseus.activeRemote` prints `web`.
+3. [ ] Undo it. `origin` is back and `active`; `git config perseus.activeRemote` prints
    nothing.
 
 ## 4. Change address
@@ -155,7 +155,7 @@ You need:
 ## 9. Changed from outside
 
 1. [ ] Open `Remove upstream…` and leave it open. In Terminal: `git update-ref
-   refs/remotes/upstream/extra HEAD`. Back in memegit, press `Remove remote`. A notice
+   refs/remotes/upstream/extra HEAD`. Back in GitPerseus, press `Remove remote`. A notice
    says `The remote changed since you confirmed. Open the dialog again.` and `upstream` is
    still listed.
 2. [ ] Open `Rename upstream…` and leave it open. In Terminal: `git remote rename upstream
@@ -164,16 +164,16 @@ You need:
 
 ## 10. Connect again (needs a real GitHub sign-in; contacts GitHub)
 
-You need a GitHub account you may sign in with. If memegit was connected before this build,
+You need a GitHub account you may sign in with. If GitPerseus was connected before this build,
 start at step 1; otherwise start at step 3.
 
 1. [ ] Open Settings. In the GitHub section, under `Connected as LOGIN`, one line reads
-   `memegit cannot list your repositories yet.` with `Connect again` beside it.
+   `GitPerseus cannot list your repositories yet.` with `Connect again` beside it.
 2. [ ] Press `Connect again`, then Cancel in the dialog. The section still reads
    `Connected as LOGIN` and the line is still there: the old sign-in was kept.
 3. [ ] Press `Connect again` (or `Connect to GitHub`) and approve on GitHub. GitHub's page
    names two permissions: adding public SSH keys, and full control of private
-   repositories. The dialog closes by itself; the line `memegit cannot list your
+   repositories. The dialog closes by itself; the line `GitPerseus cannot list your
    repositories yet.` is gone.
 4. [ ] Open `Add remote…` (the plus beside REMOTE). A `Choose from GitHub…` button sits
    beside the address field. Press Cancel.
@@ -183,7 +183,7 @@ start at step 1; otherwise start at step 3.
 1. [ ] Open `Add remote…` and press `Choose from GitHub…`. A dialog `Choose a repository`
    opens with `Refresh`, a filter with focus, your repositories most recently pushed first
    (`owner/name`, `private` on the private ones), the line `Repositories of an
-   organisation that has not approved memegit are not listed.`, a switch reading `SSH` and
+   organisation that has not approved GitPerseus are not listed.`, a switch reading `SSH` and
    `Cancel`. Lines appear while the rest are still coming, and typing in the filter works
    at once.
 2. [ ] Type part of a repository's name: the list narrows. Press the down arrow twice and

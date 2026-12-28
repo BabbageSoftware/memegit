@@ -20,8 +20,8 @@ there in the light theme. Section 28 is the gates.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/GitPerseus.app`; start it by
   double-clicking it in Finder or from the Dock, not from a terminal. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
 - The large fixture for section 28: in the project folder, `npm run fixtures` (it builds
@@ -38,7 +38,7 @@ You need:
   and `user.email`, so your global Git settings are not used or changed.
 
   ```sh
-  mkdir -p ~/Desktop/memegit-smoke-11 && cd ~/Desktop/memegit-smoke-11
+  mkdir -p ~/Desktop/perseus-smoke-11 && cd ~/Desktop/perseus-smoke-11
 
   git init -q --bare -b main origin.git
   git init -q -b main look && cd look
@@ -61,7 +61,7 @@ You need:
   In `look`, `main` is checked out at Third and the history is a straight line (one lane).
   `typo-for-play-gy` and the tag `v1` are on Third too. `origin` has a commit `look` has
   not fetched, so a push of `main` from `look` is rejected. Keep a Terminal open in
-  `~/Desktop/memegit-smoke-11/look`.
+  `~/Desktop/perseus-smoke-11/look`.
 
 Words used below: the **first bars** are the thin bars at the top of the three panes: the
 filter on the left, the search above the graph, and the line `… on main` on the right.
@@ -340,13 +340,13 @@ You need an empty repository on GitHub that you can push to (create one on githu
 with no README; below it is `OWNER/REPO`, put your own names in its place). In Terminal:
 
 ```sh
-cd ~/Desktop/memegit-smoke-11
+cd ~/Desktop/perseus-smoke-11
 git init -q -b main fresh && cd fresh
 git config user.name "Smoke Me" && git config user.email me@example.com
 git commit -q --allow-empty -m "First"
 ```
 
-Open `fresh` in memegit (**Open…**).
+Open `fresh` in GitPerseus (**Open…**).
 
 1. [ ] `Fetch`, `Pull` and `Push` in the toolbar are dimmed. Hold the pointer on each:
    its tip says `Add a remote first: the plus beside REMOTE`. Clicking does nothing.
@@ -527,7 +527,7 @@ In Terminal run these lines as they are. They make `act`, with two remotes: `ori
 someone else pushing to `fork`.
 
 ```sh
-cd ~/Desktop/memegit-smoke-11
+cd ~/Desktop/perseus-smoke-11
 git init -q --bare -b main act-origin.git
 git init -q --bare -b main act-fork.git
 git init -q -b main act && cd act
@@ -538,7 +538,7 @@ git commit -q --allow-empty -m "One"
 git push -q -u origin main
 ```
 
-Open `act` in memegit (**Open…**). Keep a Terminal open in `~/Desktop/memegit-smoke-11/act`.
+Open `act` in GitPerseus (**Open…**). Keep a Terminal open in `~/Desktop/perseus-smoke-11/act`.
 
 1. [ ] **A line per remote.** Under `REMOTE` the lines read, in this order: `fork` with
    `no branches yet` in grey; `origin` with an `active` chip at its right (accent letters in
@@ -556,13 +556,13 @@ Open `act` in memegit (**Open…**). Keep a Terminal open in `~/Desktop/memegit-
    nothing runs (no receipt, no notice).
 4. [ ] **Choosing another.** Click the `⋯` at the end of the `fork` line and choose
    `Make fork the active remote`. The `active` chip moves to the `fork` line, and the status
-   bar's receipt reads `git config --local --replace-all -- memegit.activeRemote fork`. In
-   Terminal, `git config --get memegit.activeRemote` prints `fork`. The tips now read
+   bar's receipt reads `git config --local --replace-all -- perseus.activeRemote fork`. In
+   Terminal, `git config --get perseus.activeRemote` prints `fork`. The tips now read
    `Fetch fork and remove remote branches that are gone from it`,
    `Pull main from fork into the current branch, as your Git settings say (merge or rebase)`
    and `Push main to fork/main; its upstream stays origin/main`.
 5. [ ] **Undo.** Press **Undo** in the toolbar (confirm if it asks). The chip is back on
-   `origin`, and `git config --get memegit.activeRemote` prints nothing.
+   `origin`, and `git config --get perseus.activeRemote` prints nothing.
 6. [ ] **From the palette.** Open the palette (⌘K), type `active remote` and press **Enter**
    on `Set the active remote…`. The list reads `fork`, then `origin`, which is dimmed; with
    `origin` highlighted, its right side says `origin is the active remote`. Choose `fork`:
@@ -591,7 +591,7 @@ Open `act` in memegit (**Open…**). Keep a Terminal open in `~/Desktop/memegit-
     `git rev-parse --abbrev-ref main@{upstream}` still prints `origin/main`.
 11. [ ] **Back to origin by a double-click.** Double-click the `origin` line. The chip moves
     to `origin` and the receipt reads
-    `git config --local --replace-all -- memegit.activeRemote origin`. Press **Push**. When it
+    `git config --local --replace-all -- perseus.activeRemote origin`. Press **Push**. When it
     has finished, `git --git-dir=../act-origin.git log --oneline -1 main` prints
     `Fork's commit`.
 12. [ ] **The filter.** Type `main` in the left panel's `Filter`. Under `REMOTE`: `fork`,
@@ -629,7 +629,7 @@ Open `act` in memegit (**Open…**). Keep a Terminal open in `~/Desktop/memegit-
     the notice loses its `Force push…` button (the notice itself stays until you press its
     ×; press it). Press **Push** again: a new notice names `fork/main`. Press
     `Force push…`: the dialog asks `Force push main to fork/main?`. Leave it open, and in
-    Terminal run `git config memegit.activeRemote origin`: the dialog closes by itself and
+    Terminal run `git config perseus.activeRemote origin`: the dialog closes by itself and
     the chip is on `origin`. Nothing was pushed:
     `git --git-dir=../act-origin.git log --oneline -1 main` and
     `git --git-dir=../act-fork.git log --oneline -1 main` both print `Fork's commit`. In
@@ -639,12 +639,12 @@ Close `act`'s tab. In Terminal run these lines: `act-new` has no commits and one
 `upstream`.
 
 ```sh
-cd ~/Desktop/memegit-smoke-11
+cd ~/Desktop/perseus-smoke-11
 git init -q -b main act-new && cd act-new
 git remote add upstream ../act-origin.git
 ```
 
-Open `act-new` in memegit (**Open…**).
+Open `act-new` in GitPerseus (**Open…**).
 
 17. [ ] **Pull into a branch with no commits.** Under `REMOTE`, `upstream` carries the
     `active` chip. `Pull`'s tip reads
@@ -655,11 +655,11 @@ Open `act-new` in memegit (**Open…**).
 18. [ ] **Adding a remote leaves the chip where it is.** Press the plus beside `REMOTE`, add
     the name `fork` with the address `https://github.com/octocat/Hello-World.git`. The `fork`
     line appears above `upstream`, and the `active` chip stays on `upstream`; in Terminal
-    `git config --get memegit.activeRemote` prints `upstream`. Press **Undo** in the toolbar
+    `git config --get perseus.activeRemote` prints `upstream`. Press **Undo** in the toolbar
     (if it asks first, its dialog lists `Removes the remote fork.` and
     `upstream stays the active remote.`; confirm). The `fork` line is gone, the chip is on
     `upstream`, and
-    `git config --get memegit.activeRemote` prints nothing.
+    `git config --get perseus.activeRemote` prints nothing.
 
 Close `act-new`'s tab.
 
@@ -669,14 +669,14 @@ In Terminal run these lines as they are. They make `ff`, where `feature` is one 
 `main`, so Git could simply move `main` forward to it.
 
 ```sh
-cd ~/Desktop/memegit-smoke-11
+cd ~/Desktop/perseus-smoke-11
 git init -q -b main ff && cd ff
 git config user.name "Smoke Me" && git config user.email me@example.com
 git commit -q --allow-empty -m "Base"
 git switch -q -c feature && git commit -q --allow-empty -m "Feature 1" && git switch -q main
 ```
 
-Open `ff` in memegit (**Open…**). Keep a Terminal open in `~/Desktop/memegit-smoke-11/ff`.
+Open `ff` in GitPerseus (**Open…**). Keep a Terminal open in `~/Desktop/perseus-smoke-11/ff`.
 
 1. [ ] **Off by default.** Open **Settings** (⚙): **Fast-forward merges when possible** is
    not ticked, and under it reads
@@ -700,7 +700,7 @@ Open `ff` in memegit (**Open…**). Keep a Terminal open in `~/Desktop/memegit-s
    `git merge --ff --no-edit --end-of-options <branch>`. Press **Esc** twice.
 6. [ ] Choose **Merge feature into main**. `git log --oneline -1` prints `Feature 1`: no
    merge commit. Press **Cmd+Z** and confirm: `git log --oneline -1` prints `Base`.
-7. [ ] **It is kept.** Quit memegit (Cmd+Q) and start it again. In **Settings**,
+7. [ ] **It is kept.** Quit GitPerseus (Cmd+Q) and start it again. In **Settings**,
    **Fast-forward merges when possible** is still ticked. Untick it, close Settings, and
    close `ff`'s tab.
 
@@ -713,7 +713,7 @@ the bell in the top-right corner opens an inbox of every notification of this se
 In Terminal run these lines: `notes` has an `origin` that will reject its push.
 
 ```sh
-cd ~/Desktop/memegit-smoke-11
+cd ~/Desktop/perseus-smoke-11
 git init -q --bare -b main note-origin.git
 git init -q -b main notes && cd notes
 git config user.name "Smoke Me" && git config user.email me@example.com
@@ -725,7 +725,7 @@ git push -q origin main
 cd ../notes && git commit -q --allow-empty -m "Mine"
 ```
 
-Open `notes` in memegit (**Open…**). The bell (a drawn bell, between `⌘K` and ⚙) has no
+Open `notes` in GitPerseus (**Open…**). The bell (a drawn bell, between `⌘K` and ⚙) has no
 count on it.
 
 1. [ ] **A failure, in the corner.** Look at the top of the graph's first row, then press
@@ -812,7 +812,7 @@ Choose the theme you had in Settings.
 
 ## 28. The gates
 
-Quit memegit (Cmd+Q) and close every other app you can, so the machine is quiet. In
+Quit GitPerseus (Cmd+Q) and close every other app you can, so the machine is quiet. In
 Terminal, in the project folder, run each script below once and write its last lines next
 to its box. Each prints every run and says whether it passed.
 
@@ -823,4 +823,4 @@ to its box. Each prints every run and says whether it passed.
 4. [ ] `scripts/measure-memory.sh`: it passes (idle memory under 250 MB).
 
 When done: put **Show scroll bars** back as it was in **System Settings → Appearance**,
-quit memegit and delete `~/Desktop/memegit-smoke-11`.
+quit GitPerseus and delete `~/Desktop/perseus-smoke-11`.

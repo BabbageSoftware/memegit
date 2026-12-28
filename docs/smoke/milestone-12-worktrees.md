@@ -10,8 +10,8 @@ Each step is one thing to do and one thing to see.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). Start `target/release/bundle/macos/memegit.app` from Finder or the Dock,
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). Start `target/release/bundle/macos/GitPerseus.app` from Finder or the Dock,
   not from a terminal. Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
 - VoiceOver (Cmd+F5) for section 5, step 7.
 - A small repository made for this session, in a folder of its own. Copy these lines into
@@ -19,7 +19,7 @@ You need:
   global Git settings are not used or changed. Nothing here touches another repository.
 
   ```sh
-  mkdir -p ~/memegit-smoke-12 && cd ~/memegit-smoke-12
+  mkdir -p ~/perseus-smoke-12 && cd ~/perseus-smoke-12
   git init -q -b main app && cd app
   git config user.name "Smoke Test" && git config user.email "smoke@example.invalid"
   echo one > a.txt && git add a.txt && git commit -qm "First"
@@ -28,15 +28,15 @@ You need:
   git worktree add -q ../app-outside -b outside
   ```
 
-- When you are done: `rm -rf ~/memegit-smoke-12`.
+- When you are done: `rm -rf ~/perseus-smoke-12`.
 
 ## 1. The section
 
-1. [ ] Open `~/memegit-smoke-12/app` in memegit. The left panel has a fifth section,
+1. [ ] Open `~/perseus-smoke-12/app` in GitPerseus. The left panel has a fifth section,
    **Worktrees (2)**, after Stashes, with its own drawn icon and a `+` in its heading.
 2. [ ] The first line is `app`, then `main`, with the chips `main worktree` and `here`. The second is
    `app-outside`, then `outside`, with no chip.
-3. [ ] Hover each line: the tip is the full path (`/Users/…/memegit-smoke-12/app`, then
+3. [ ] Hover each line: the tip is the full path (`/Users/…/perseus-smoke-12/app`, then
    `…/app-outside`). The tip of `app`, the main worktree, adds a second line: `The main
    worktree cannot be removed.`
 4. [ ] Under Local, `outside` has a small worktree mark after its name. Hover it: the tip
@@ -71,18 +71,18 @@ You need:
 
 1. [ ] In the `app` tab, press the `+` in the Worktrees heading. The `New worktree`
    dialog opens with `A new branch` chosen and the focus in `Branch name`.
-2. [ ] Type `fix/typo`: `Folder` reads `/Users/…/memegit-smoke-12/app-fix-typo`.
+2. [ ] Type `fix/typo`: `Folder` reads `/Users/…/perseus-smoke-12/app-fix-typo`.
    `Starts from` reads `main (current)`.
-3. [ ] Change `Folder` to `/Users/…/memegit-smoke-12/app/inner`: under it, `Choose a
+3. [ ] Change `Folder` to `/Users/…/perseus-smoke-12/app/inner`: under it, `Choose a
    folder outside the repository.`, and `Add worktree` is disabled.
 4. [ ] Press `Choose…`: the macOS folder picker, titled `Choose the New Worktree's
-   Folder`, opens. Pick `~/memegit-smoke-12` and press Open: `Folder` reads that path.
+   Folder`, opens. Pick `~/perseus-smoke-12` and press Open: `Folder` reads that path.
    That folder is not empty: press `Add worktree`. Under `Folder`: `… exists and is not
    empty.` The dialog stays open.
 5. [ ] Type `feature/login` as the branch name: under it, `A branch named feature/login
    exists.`
 6. [ ] Set the name back to `fix/typo` and `Folder` back to
-   `/Users/…/memegit-smoke-12/app-fix-typo`. Press `Add worktree`: the dialog closes and a
+   `/Users/…/perseus-smoke-12/app-fix-typo`. Press `Add worktree`: the dialog closes and a
    tab for `app-fix-typo` opens and is active. In Finder the folder exists with `a.txt`.
 7. [ ] In the `app` tab, the section reads **Worktrees (3)**, and `fix/typo` under Local
    has the worktree mark.
@@ -108,7 +108,7 @@ You need:
 
 ## 5. Removing a worktree
 
-1. [ ] In Terminal: `cd ~/memegit-smoke-12/app-outside && echo two > a.txt && echo new >
+1. [ ] In Terminal: `cd ~/perseus-smoke-12/app-outside && echo two > a.txt && echo new >
    b.txt && git commit -qam "Only here" && echo three > a.txt`.
 2. [ ] In the `app` tab, open the menu of `app-outside` and choose `Remove worktree…`.
    The dialog reads `Remove the worktree app-outside?`, `The folder /Users/…/app-outside
@@ -147,7 +147,7 @@ You need:
 
 ## 7. A locked or missing worktree, and changes from outside
 
-1. [ ] In Terminal: `cd ~/memegit-smoke-12/app && git worktree lock ../app-outside`.
+1. [ ] In Terminal: `cd ~/perseus-smoke-12/app && git worktree lock ../app-outside`.
    Within a second the line gets the chip `locked`, without a refresh.
 2. [ ] Its `Remove worktree…` is disabled with `app-outside is locked. Unlock it with git
    worktree unlock, then remove it.`

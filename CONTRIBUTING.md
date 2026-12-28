@@ -1,6 +1,6 @@
-# Contributing to memegit
+# Contributing to GitPerseus
 
-This page says how to build memegit, what to run before a pull request, the rules a review holds
+This page says how to build GitPerseus, what to run before a pull request, the rules a review holds
 a change to, and what a bug report needs.
 
 ## Build and run

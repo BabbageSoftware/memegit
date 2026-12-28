@@ -53,7 +53,7 @@ branch, or detached), the operation in progress, and per kind the references (`R
 `steps/refs.rs`) and the files (`FilesRecord`, `steps/files.rs`).
 
 - **References** are read in-process: the branch HEAD is on, the branches and the stash the
-  arguments name, upstream settings, `memegit.activeRemote`, a worktree. The reference planners read
+  arguments name, upstream settings, `perseus.activeRemote`, a worktree. The reference planners read
   only the two records and single references or objects (`refs.rs` module comment).
 - **The index** is copied as a file into the undo folder (a clone on APFS), with the index's
   modification time, because Git re-reads a file only when its entry is not older than the
@@ -65,7 +65,7 @@ branch, or detached), the operation in progress, and per kind the references (`R
   are kept with the step, in memory, and end with the tab.
 
 Where the copies live: `UndoStore` keeps index copies in
-`<git dir>/memegit/undo/<pid>-<random>/` (`UNDO_DIR`), as `<step>-<phase>.index`. Every
+`<git dir>/perseus/undo/<pid>-<random>/` (`UNDO_DIR`), as `<step>-<phase>.index`. Every
 writer has a folder of its own, so two writers on one repository (two instances of the app,
 or a tab reopened while a command of the old one still runs) never read or remove each
 other's copies. `UndoStore::sweep` removes folders named for a process that no longer exists,
@@ -80,7 +80,7 @@ lists set the flag: a stash drop or pop, a branch delete, a remote removal, a wo
 the three resets, an amend, a rebase and a pull. While a kept step with the flag can be undone or
 finished (not while its operation is still open), every Git command run through that
 repository's write turn (`WriteTurn::run_as`) gets `gc.auto=0` and `maintenance.auto=false`
-(`Timeline::holds_gc`, `GitCmd::hold_gc`), and the log says once: `memegit keeps Git's automatic
+(`Timeline::holds_gc`, `GitCmd::hold_gc`), and the log says once: `GitPerseus keeps Git's automatic
 gc off in this repository while this step can be undone`. What is held is that setting, not an
 object:
 
@@ -130,7 +130,7 @@ expected old value, `reset --keep`, `switch --no-overwrite-ignore`, `stash pop -
 No undo reaches into a submodule, whatever `submodule.recurse` says: undo keeps no copy of
 the work inside one. `reset --keep`, `switch` and `restore --worktree` are run with
 `--no-recurse-submodules` (each has had it since Git 2.23 or earlier, before the oldest Git
-memegit supports, 2.35), and every Git command an undo runs gets `submodule.recurse=false`
+GitPerseus supports, 2.35), and every Git command an undo runs gets `submodule.recurse=false`
 through the environment from the runner, as every command but a fetch, a push and a few others
 does ([writes.md](writes.md#no-command-reaches-into-a-submodule)), which covers those with no
 such flag (`stash pop`, `worktree add`). An index put-back compares the entries again once it
@@ -165,7 +165,7 @@ step then cannot be undone (`Cannot be undone: its undo stopped half-way and the
 dropped.`). The repository's working files, index and references do not change, but the saved
 content and staging area it had not put back are given up: `UndoStore::remove_step`
 (`steps/record.rs`) deletes the step's copies from the writer's folder under
-`<git dir>/memegit/undo/`.
+`<git dir>/perseus/undo/`.
 
 **What a confirmation must name:** the drop's confirmation names the paths and whether the
 staging area are given up (`UndoPlan::gives_up`, `UndoPlan::gives_up_staging`). Inside the
@@ -193,7 +193,7 @@ nothing to undo have none.
 | SetUpstream, UnsetUpstream | The branch's `remote` and `merge` settings back, once they are still what the step left. |
 | MatchUpstreams | Removes the upstreams it set that are still as it set them; leaves every other branch. |
 | RemoteAdd | `git remote remove -- <name>`, refused when the remote's branches or any setting naming it exist now. |
-| RemoteSetActive | `memegit.activeRemote` back to what it was, once it still holds what the step wrote. |
+| RemoteSetActive | `perseus.activeRemote` back to what it was, once it still holds what the step wrote. |
 | RemoteRename, RemoteSetAddress, RemoteRemove | See `steps/remotes.rs`: rename back, set the old address again, or write the remote's settings, branches and upstreams again. |
 | WorktreeAdd, WorktreeRemove | See `steps/worktrees.rs`: remove the worktree (never forced), or add it again; uncommitted files do not come back. |
 | Stage, Unstage, StageLines, UnstageLines, MarkResolved | The staging area put back from the index copy. |
@@ -225,16 +225,16 @@ timeline's shorter phrase comes from `cannotText` in `src/features/steps/words.t
 | `MadeDuringOperation` | `Cannot be undone: made while a <operation> was in progress.` |
 | `NotStartedHere` | `Cannot be undone: the <operation> was not started here.` |
 | `TooLarge` | `Cannot be undone: the changes were too large to keep a copy (<n> MB).` |
-| `TooManyFiles` | `Cannot be undone: the changes were too many files to keep a copy (<n> files; memegit keeps at most 5000).` |
+| `TooManyFiles` | `Cannot be undone: the changes were too many files to keep a copy (<n> files; GitPerseus keeps at most 5000).` |
 | `UncommittedChanges` | `Cannot be undone: there were uncommitted changes.` |
 | `DataGone` | `Cannot be undone: the data is gone (Git removed it).` |
 | `NotSupported` | `Cannot be undone: not supported here.` |
-| `NoCopy` | `Cannot be undone: memegit could not keep what undo needs.` |
-| `AddressHeldPassword` | `Cannot be undone: a setting of the remote held a password, so memegit did not keep it.` |
+| `NoCopy` | `Cannot be undone: GitPerseus could not keep what undo needs.` |
+| `AddressHeldPassword` | `Cannot be undone: a setting of the remote held a password, so GitPerseus did not keep it.` |
 | `ChangedInSettings` | `Cannot be undone here: change it in Git flow settings.` |
-| `NameOutsideRule` | `Cannot be undone: the remote's name is outside memegit's name rule, so memegit kept nothing to undo it by.` |
-| `SettingNotText` | `Cannot be undone: a setting of the remote is not text, so memegit could not keep it as it is.` |
-| `UpstreamNotKept` | `Cannot be undone: the earlier upstream was not one memegit can put back.` |
+| `NameOutsideRule` | `Cannot be undone: the remote's name is outside GitPerseus's name rule, so GitPerseus kept nothing to undo it by.` |
+| `SettingNotText` | `Cannot be undone: a setting of the remote is not text, so GitPerseus could not keep it as it is.` |
+| `UpstreamNotKept` | `Cannot be undone: the earlier upstream was not one GitPerseus can put back.` |
 | `OnGithub` | `Cannot be undone: it was done on GitHub.` |
 | `Dropped` | `Cannot be undone: its undo stopped half-way and the step was dropped.` |
 | `FetchedPullRequest` | `Cannot be undone: it fetched the pull request into a branch of its own; delete that branch if you no longer want it.` |
@@ -266,7 +266,7 @@ most 8), used by the one write it covers.
 
 `record::refuses_without_record` names the kinds whose write is refused when what undo needs
 cannot be kept, because their confirmation may have promised undo: Discard (only when it did),
-ResetHard, BranchDelete, StashDrop, RemoteRemove. The refusal is `memegit could not keep what
+ResetHard, BranchDelete, StashDrop, RemoteRemove. The refusal is `GitPerseus could not keep what
 undo needs, so nothing was changed.` followed by the cause. A promised write that would not be
 undoable after all (an operation stopped, or undo became unsupported, after the confirmation)
 is refused the same way.
@@ -318,7 +318,7 @@ Where it is not asked:
   (`refs::section_config`), to compare with when undoing; the undo removes the remote and writes
   none of it back.
 - **The active remote.** For a remote add and a change of the active remote, the record keeps the
-  `memegit.activeRemote` values of the repository's file (`refs::active_remote_values`). It asks
+  `perseus.activeRemote` values of the repository's file (`refs::active_remote_values`). It asks
   no secret question, but keeps a value only when it passes `is_remote_name` and names a
   configured remote; any other value is kept as absent.
 

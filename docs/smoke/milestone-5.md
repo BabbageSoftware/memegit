@@ -6,10 +6,10 @@ looks different, write down what you saw next to the step.
 You need:
 
 - A Mac set to switch between Light and Dark in **System Settings → Appearance**.
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). The app is `target/release/bundle/macos/memegit.app`; start it by
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/GitPerseus.app`; start it by
   double-clicking it in Finder. At startup no notice may say that Git cannot ask
-  for a password in this run; if one does, the bundle lacks `memegit-askpass`:
+  for a password in this run; if one does, the bundle lacks `perseus-askpass`:
   rebuild before going on.
 - Two real remotes that you choose and control. Write their addresses here before you
   start. Never write a password, a token or an account name into this file.
@@ -26,19 +26,19 @@ You need:
   `ssh-agent` (run `ssh-add -D` first) and must not be in the Keychain.
 - A large repository, for the cancel steps. Any public repository with a few hundred
   megabytes of history will do, for example a big open-source project.
-- A folder for the clones: `mkdir -p ~/Desktop/memegit-smoke-5`. Delete it at the end.
+- A folder for the clones: `mkdir -p ~/Desktop/perseus-smoke-5`. Delete it at the end.
 
 Before you start, note the time. In the last step, it tells you which processes are
 from this session.
 
 ## 1. Clone over HTTPS: a wrong password, then the right one
 
-1. [ ] Start memegit. Click **Clone…** in the tab bar. Paste the HTTPS address with
+1. [ ] Start GitPerseus. Click **Clone…** in the tab bar. Paste the HTTPS address with
    two spaces before it and a line break after it. Click **Choose folder…** and pick
-   `~/Desktop/memegit-smoke-5`. The dialog says the clone goes into a new folder inside
+   `~/Desktop/perseus-smoke-5`. The dialog says the clone goes into a new folder inside
    that folder, named after the repository.
 2. [ ] Click **Clone**. The dialog closes. The left end of the status bar says
-   "Cloning into …/memegit-smoke-5", with a Cancel button.
+   "Cloning into …/perseus-smoke-5", with a Cancel button.
 3. [ ] A dialog asks for a user name. Its title names the operation and the address,
    for example "Clone of https://host/owner/repo.git into a new folder “repo”". Below
    the title is Git's own question. The answer field shows what you type.
@@ -47,7 +47,7 @@ from this session.
    password.
 5. [ ] Type a wrong password and press Enter. The clone fails with an error notice
    that shows Git's own text (for example "Authentication failed for …"). No new
-   tab opens. The folder `~/Desktop/memegit-smoke-5/<repo>` does not exist.
+   tab opens. The folder `~/Desktop/perseus-smoke-5/<repo>` does not exist.
 6. [ ] The notice has an **Edit and try again…** button. Press it: the notice goes
    and the clone dialog opens again with the same address and folder filled in.
    Clone again with the right password. The status bar's left end shows Git's phases
@@ -59,7 +59,7 @@ from this session.
 Use a password or token that you can revoke afterwards.
 
 1. [ ] Delete the clone from step 1:
-   `rm -rf ~/Desktop/memegit-smoke-5/<repo>`.
+   `rm -rf ~/Desktop/perseus-smoke-5/<repo>`.
 2. [ ] Click **Clone…** and paste the HTTPS address in this form:
    `https://<user>:<password>@host/owner/repo.git`. While you type, the dialog shows a
    hint: the password will not be used or saved, and the user name is kept in the new
@@ -72,12 +72,12 @@ Use a password or token that you can revoke afterwards.
    `<password>` with the password you pasted. All three commands must print nothing:
 
    ```sh
-   grep -rF -- '<password>' ~/Desktop/memegit-smoke-5/<repo>/.git/config ~/Desktop/memegit-smoke-5/<repo>/.git/logs
-   grep -rF -- '<password>' ~/Library/Application\ Support/com.memegit.app
+   grep -rF -- '<password>' ~/Desktop/perseus-smoke-5/<repo>/.git/config ~/Desktop/perseus-smoke-5/<repo>/.git/logs
+   grep -rF -- '<password>' ~/Library/Application\ Support/com.gitperseus.app
    grep -rF -- '<password>' ~/.gitconfig ~/.config/git 2>/dev/null
    ```
 
-6. [ ] `git -C ~/Desktop/memegit-smoke-5/<repo> remote get-url origin` prints the
+6. [ ] `git -C ~/Desktop/perseus-smoke-5/<repo> remote get-url origin` prints the
    address with the user name and without the password.
 7. [ ] Clone the same address with the password inside it once more, into a
    folder where it fails (for example, pick the folder holding the clone you just
@@ -134,7 +134,7 @@ Use a password or token that you can revoke afterwards.
    counts up, click **Cancel** at the left end of the status bar. Within a few seconds, it says
    "…: cancelled. Nothing was kept." and then goes away. No error notice appears and
    no tab opens.
-2. [ ] `ls ~/Desktop/memegit-smoke-5` shows no folder for the large repository. The
+2. [ ] `ls ~/Desktop/perseus-smoke-5` shows no folder for the large repository. The
    core removes the folder it created, and leaves an empty folder you chose yourself
    empty.
 3. [ ] Clone the large repository again and let it finish. Make it look out of date
@@ -146,8 +146,8 @@ Use a password or token that you can revoke afterwards.
 ## 7. Push rejected, then forced with a lease
 
 1. [ ] In Terminal, clone the HTTPS remote a second time somewhere else. Commit
-   there, and push. The remote is now ahead of your memegit tab.
-2. [ ] In the memegit tab, make a different commit and click **Push**. A notice says
+   there, and push. The remote is now ahead of your GitPerseus tab.
+2. [ ] In the GitPerseus tab, make a different commit and click **Push**. A notice says
    "Pushing main in <repo> was refused." with the remote's reason, and has a
    **Force push…** button. Switch to another tab and back: the notice is still
    there.
@@ -164,11 +164,11 @@ Use a password or token that you can revoke afterwards.
    confirmation now names its new short id), and confirm with **Force push**. The
    notice goes, and the remote's `main` is now your commit.
 6. [ ] Push from the Terminal clone again (with `--force`) so the remote moves.
-   Without fetching, push from memegit and press **Force push…** on the new notice,
+   Without fetching, push from GitPerseus and press **Force push…** on the new notice,
    then confirm it. The push fails with "is no longer at …, the commit you
    confirmed". No second force is offered for that failure.
 7. [ ] If you can install a server-side hook or branch protection that refuses
-   pushes, do it. Push from memegit. The failure is shown as a notice, and no force is
+   pushes, do it. Push from GitPerseus. The failure is shown as a notice, and no force is
    offered.
 
 ## 8. A pull that conflicts
@@ -213,12 +213,12 @@ Use a password or token that you can revoke afterwards.
 
 ## 12. Nothing left running
 
-1. [ ] Quit memegit (⌘Q).
+1. [ ] Quit GitPerseus (⌘Q).
 2. [ ] Run this command. No line may show a process started after the time you noted
    at the start:
 
    ```sh
-   ps -axo pid,ppid,pgid,lstart,command | grep -E "[g]it |[s]sh |[m]emegit-askpass|[_]memegit_env_"
+   ps -axo pid,ppid,pgid,lstart,command | grep -E "[g]it |[s]sh |[p]erseus-askpass|[_]perseus_env_"
    ```
 
-3. [ ] Delete the smoke folder: `rm -rf ~/Desktop/memegit-smoke-5`.
+3. [ ] Delete the smoke folder: `rm -rf ~/Desktop/perseus-smoke-5`.

@@ -1,6 +1,6 @@
 # Conventions
 
-The rules a change to memegit keeps, and where each one is written down in full. The architecture
+The rules a change to GitPerseus keeps, and where each one is written down in full. The architecture
 pages state the rules with their reasons; this page names them and points there.
 
 ## Layers
@@ -49,7 +49,7 @@ What the code does today:
 
 ## Errors
 
-A core operation that can fail returns `memegit_core::Result<T>`, whose error is `CoreError`:
+A core operation that can fail returns `perseus_core::Result<T>`, whose error is `CoreError`:
 "The one error type every core operation returns" (`crates/core/src/error.rs`). It has four fields:
 
 - `kind`: an `ErrorKind`, "for the interface to choose how to present it";
@@ -137,7 +137,7 @@ first:
 
 ## Speed rules a change keeps
 
-memegit's promise is that it is quick. The rules, with their reasons, are under "The rules that
+GitPerseus's promise is that it is quick. The rules, with their reasons, are under "The rules that
 shape everything" in [../architecture/index.md](../architecture/index.md):
 
 - **Nothing at launch that can wait.** Outside measurement mode, `setup` opens no repository, reads
@@ -187,7 +187,7 @@ See [../architecture/interface.md](../architecture/interface.md) and
   write a test that counts, and see it at the old number.
 - Run only the tests that prove the change while working: `npx vitest run <file>`,
   `cargo test -p <crate> --test <program>` or `--lib <module>`, and for the core's integration tests
-  `cargo test -p memegit-core --test it <module>::`. Run `npm run check` once before the change is
+  `cargo test -p perseus-core --test it <module>::`. Run `npm run check` once before the change is
   merged ([checks.md](checks.md)).
 - A core test's Git gets the clean environment of `crates/core/tests/common/`
   ([checks.md](checks.md)). A test keeps away from the network, the real Keychain, the real

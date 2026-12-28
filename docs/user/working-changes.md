@@ -1,7 +1,7 @@
 # Working changes
 
 The working changes are the edits you have not committed yet.
-memegit lists them, lets you stage and unstage whole files or single lines, and discards what you
+GitPerseus lists them, lets you stage and unstage whole files or single lines, and discards what you
 no longer want.
 
 ## Show your working changes
@@ -88,7 +88,7 @@ In these cases the diff offers no line staging, and says why, ending with ": use
 While no changed line is selected, **Stage selected lines** is disabled, and its tooltip says
 "Select changed lines first".
 
-memegit can also refuse once you choose the lines.
+GitPerseus can also refuse once you choose the lines.
 Most of these refusals end by asking you to stage (or unstage) the whole file instead:
 
 - "<file> is a binary file; stage the whole file instead."
@@ -108,7 +108,7 @@ The others have their own endings:
 - "The file changed. Refresh and select again."
 - "There is no hunk <n> in the diff of <file>; refresh and select again."
 - "Hunk <n> of <file> has no line <n>; refresh and select again."
-  For these three, the diff changed under your selection: memegit reads the diff again; select the
+  For these three, the diff changed under your selection: GitPerseus reads the diff again; select the
   lines anew.
 - "Line <n> of hunk <n> of <file> is unchanged; only added or removed lines can be staged."
 - "No lines of <file> were selected."
@@ -117,12 +117,12 @@ In these sentences the file's path is shown between straight double quotes.
 
 ### When Git's result differs
 
-memegit checks what Git staged against what you chose.
+GitPerseus checks what Git staged against what you chose.
 If they differ, it puts the file's staging back as it was and says "Nothing was staged: Git's
 result for "<file>" differed from the expected content, so its index entry was put back. Stage
 the whole file instead."
 
-If memegit cannot put the staging back either, it says "Staging went wrong: Git's result for
+If GitPerseus cannot put the staging back either, it says "Staging went wrong: Git's result for
 "<file>" differed from the expected content, and its index entry could not be restored. Check what
 is staged for "<file>" before committing."
 Before you commit:
@@ -134,7 +134,7 @@ Before you commit:
 ## Discard changes
 
 Discarding throws away changes in the working tree.
-memegit always asks first.
+GitPerseus always asks first.
 
 1. Choose **↺** on the file's row in **Unstaged**.
    Only **Unstaged** rows have **↺**: to discard a change that is only staged, unstage it first.
@@ -162,23 +162,23 @@ What happens:
   What is staged stays staged.
 - A changed file with nothing staged returns to its content in the last commit.
 
-While memegit checks whether the discard can be undone, the button's tooltip says "Checking
+While GitPerseus checks whether the discard can be undone, the button's tooltip says "Checking
 whether this can be undone…".
 The question says whether you can undo the discard with ⌘Z (Ctrl+Z on Windows and Linux).
 See [Undo](undo.md).
 
-If the file changes while the question is open, memegit withdraws it and says "<file> changed
+If the file changes while the question is open, GitPerseus withdraws it and says "<file> changed
 while you were deciding, so nothing was discarded. Look at it again."
 
-memegit refuses to discard, and changes nothing, when:
+GitPerseus refuses to discard, and changes nothing, when:
 
 - the path is a separate Git repository;
-- the path is a submodule: "memegit does not change files inside a submodule. Open the
+- the path is a submodule: "GitPerseus does not change files inside a submodule. Open the
   submodule as its own repository to discard changes there. Nothing was discarded.";
 - a tracked file is now a folder;
 - a submodule is now a file or a symbolic link;
 - the path is inside something that is no longer a folder;
-- memegit cannot read the path (no permission, or a disk error);
+- GitPerseus cannot read the path (no permission, or a disk error);
 - the path is neither a tracked file nor in the working tree any more.
 
 Every refusal says that nothing was discarded.

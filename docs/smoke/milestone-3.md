@@ -6,14 +6,14 @@ something looks different, write down what you saw next to the step.
 You need:
 
 - A Mac set to switch between Light and Dark in **System Settings → Appearance**.
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). The app is `target/release/bundle/macos/memegit.app`; open it by
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). The app is `target/release/bundle/macos/GitPerseus.app`; open it by
   double-clicking it in Finder.
 - A small test repository, made by pasting these lines into Terminal (they create
-  `memegit-smoke-3` on the Desktop; delete it afterwards):
+  `perseus-smoke-3` on the Desktop; delete it afterwards):
 
 ```sh
-mkdir -p ~/Desktop/memegit-smoke-3 && cd ~/Desktop/memegit-smoke-3 && git init -q
+mkdir -p ~/Desktop/perseus-smoke-3 && cd ~/Desktop/perseus-smoke-3 && git init -q
 seq 1 20 > numbers.txt
 printf 'first\nsecond' > no-newline.txt
 printf 'keep me\n' > keep.txt
@@ -32,7 +32,7 @@ printf '<b>not bold</b>\n' > 'name with spaces.txt'
 
 ## The panel
 
-- [ ] 1. Open `memegit-smoke-3` with **Open…**. With no commit selected in the
+- [ ] 1. Open `perseus-smoke-3` with **Open…**. With no commit selected in the
   graph, the right pane shows **Unstaged** and **Staged** lists with counts, and
   a commit message box at the bottom. Unstaged lists `keep.txt` (D),
   `later.txt` (A), `name with spaces.txt` (?), `new-folder/` (?),
@@ -44,7 +44,7 @@ printf '<b>not bold</b>\n' > 'name with spaces.txt'
   **← Working changes** at the top. Click that: the lists come back, and any
   message you had typed in the box is still there.
 - [ ] 4. Switch Appearance to Dark and back: the panel, the dialog of step 13
-  and the notices follow, in memegit's own colours.
+  and the notices follow, in GitPerseus's own colours.
 
 ## Staging whole files
 
@@ -84,8 +84,8 @@ printf '<b>not bold</b>\n' > 'name with spaces.txt'
 - [ ] 12. A file changed by another program between selecting and staging:
   click `numbers.txt` in Unstaged (unstage it first if needed) and select a
   changed line. Then, before pressing Stage, run
-  `printf 'extra\n' >> ~/Desktop/memegit-smoke-3/numbers.txt` in Terminal and
-  switch back to memegit. Usually memegit has noticed the change by then: the
+  `printf 'extra\n' >> ~/Desktop/perseus-smoke-3/numbers.txt` in Terminal and
+  switch back to GitPerseus. Usually GitPerseus has noticed the change by then: the
   diff updates to show the `extra` line, your selection is cleared and
   **Stage selected lines** is greyed out. If your press beats that refresh, a
   notice says "The file changed. Refresh and select again." and the diff
@@ -114,14 +114,14 @@ printf '<b>not bold</b>\n' > 'name with spaces.txt'
   and from Finder. Click **↺** on `keep.txt` (deleted): the dialog says it brings
   the file back; after **Discard** it is back on disk.
 - [ ] 17. With the rename staged, run in Terminal
-  `cd ~/Desktop/memegit-smoke-3 && rm new-name.txt && mkdir new-name.txt && touch new-name.txt/x`.
+  `cd ~/Desktop/perseus-smoke-3 && rm new-name.txt && mkdir new-name.txt && touch new-name.txt/x`.
   Unstaged lists `new-name.txt` as deleted. Discard it: a notice explains that it
   is tracked as a file but is now a folder and that nothing was discarded; the
   folder and `x` are still there. Undo with `rm -r new-name.txt && git checkout -- new-name.txt`.
 
 - [ ] 17a. Click **↺** on `untracked.txt` (re-create it with
-  `printf 'x\n' > ~/Desktop/memegit-smoke-3/untracked.txt` if needed) and leave
-  the dialog open. In Terminal run `rm ~/Desktop/memegit-smoke-3/untracked.txt`.
+  `printf 'x\n' > ~/Desktop/perseus-smoke-3/untracked.txt` if needed) and leave
+  the dialog open. In Terminal run `rm ~/Desktop/perseus-smoke-3/untracked.txt`.
   Within a moment the dialog closes by itself, a notice says the file changed
   while you were deciding and nothing was discarded.
 
@@ -137,14 +137,14 @@ printf '<b>not bold</b>\n' > 'name with spaces.txt'
   reworded" and press **Amend**: the graph's top commit now has the new message
   and there is still only one commit above "First commit".
 - [ ] 21. A failed commit shows Git's output: in Terminal run
-  `printf '#!/bin/sh\necho "<b>hook says no</b>"\necho second line\nexit 1\n' > ~/Desktop/memegit-smoke-3/.git/hooks/pre-commit && chmod +x ~/Desktop/memegit-smoke-3/.git/hooks/pre-commit`.
+  `printf '#!/bin/sh\necho "<b>hook says no</b>"\necho second line\nexit 1\n' > ~/Desktop/perseus-smoke-3/.git/hooks/pre-commit && chmod +x ~/Desktop/perseus-smoke-3/.git/hooks/pre-commit`.
   Stage a file, type a message and press **Commit**. A notice appears with
   Git's output, `<b>hook says no</b>` shown as text (not bold) and
   `second line` on its own line. The message box keeps your message. Dismiss
   the notice with ×. Delete the hook afterwards
-  (`rm ~/Desktop/memegit-smoke-3/.git/hooks/pre-commit`).
+  (`rm ~/Desktop/perseus-smoke-3/.git/hooks/pre-commit`).
 - [ ] 21a. Cancelling a local write: make a hook that waits, with
-  `printf '#!/bin/sh\nsleep 60\n' > ~/Desktop/memegit-smoke-3/.git/hooks/pre-commit && chmod +x ~/Desktop/memegit-smoke-3/.git/hooks/pre-commit`.
+  `printf '#!/bin/sh\nsleep 60\n' > ~/Desktop/perseus-smoke-3/.git/hooks/pre-commit && chmod +x ~/Desktop/perseus-smoke-3/.git/hooks/pre-commit`.
   Stage a file, type a message and press **Commit**. The left end of the status
   bar shows "Committing" with a **Cancel** button; the other write buttons are
   greyed out. Press **Cancel**: it reads "Cancelling…", then within a few seconds
@@ -154,7 +154,7 @@ printf '<b>not bold</b>\n' > 'name with spaces.txt'
 
 ## Conflicts are shown
 
-- [ ] 22. In Terminal, in `memegit-smoke-3`, commit everything, then run:
+- [ ] 22. In Terminal, in `perseus-smoke-3`, commit everything, then run:
   `git switch -qc side && echo side > clash.txt && git add . && git commit -qm side && git switch -q - && echo main > clash.txt && git add . && git commit -qm main && git merge side`.
   A banner under the toolbar reads "The merge stopped. 1 conflicted file left:
   resolve each one in the working changes, then continue.", with **Continue**
@@ -167,10 +167,10 @@ printf '<b>not bold</b>\n' > 'name with spaces.txt'
 - [ ] 23. Pick a repository whose commit hook or signing setup needs a tool that
   is only on your login shell's PATH (for example a hook that runs a tool
   installed with Homebrew or a version manager, or `gpg` for signing). Quit
-  memegit. Start it from the Dock or by double-clicking `memegit.app` in Finder
+  GitPerseus. Start it from the Dock or by double-clicking `GitPerseus.app` in Finder
   — not from a terminal. Commit in that repository: the hook or signing runs and the
   commit succeeds.
 - [ ] 24. Afterwards, in Terminal run
-  `ps -axo pid,ppid,etime,command | grep "[_]memegit_env_"`. Nothing started
-  since you opened memegit is listed: no `_memegit_env_` process is left
+  `ps -axo pid,ppid,etime,command | grep "[_]perseus_env_"`. Nothing started
+  since you opened GitPerseus is listed: no `_perseus_env_` process is left
   running.

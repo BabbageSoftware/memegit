@@ -9,15 +9,15 @@ Each step is one thing to do and one thing to see. Nothing here contacts a netwo
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see
-  `README.md`). Start `target/release/bundle/macos/memegit.app` from Finder or the Dock,
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see
+  `README.md`). Start `target/release/bundle/macos/GitPerseus.app` from Finder or the Dock,
   not from a terminal. Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
 - A throwaway repository made for this session, in a folder of its own. Copy these lines
   into Terminal as they are. They set the repository's own `user.name` and `user.email`, so
   your global Git settings are not used or changed.
 
   ```sh
-  mkdir -p ~/memegit-smoke-14 && cd ~/memegit-smoke-14
+  mkdir -p ~/perseus-smoke-14 && cd ~/perseus-smoke-14
   git init -q -b main app && cd app
   git config user.name "Smoke Test" && git config user.email "smoke@example.invalid"
   printf 'one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\nthirteen\n' > conflict.ts
@@ -37,7 +37,7 @@ You need:
   git merge feature/login   # stops with three conflicted files
   ```
 
-  Open `~/memegit-smoke-14/app` in memegit.
+  Open `~/perseus-smoke-14/app` in GitPerseus.
 
 ## 1. Block by block in a merge
 
@@ -119,7 +119,7 @@ opendiff` prints a path. Name it as the merge tool of the smoke repository only 
 global settings):
 
 ```sh
-cd ~/memegit-smoke-14/app
+cd ~/perseus-smoke-14/app
 git merge --abort 2>/dev/null; git rebase --abort 2>/dev/null
 git switch -q main && git reset -q --hard current
 git config merge.tool opendiff
@@ -143,7 +143,7 @@ git merge feature/login   # stops with three conflicted files
       again and the note reads
       `opendiff was stopped. conflict.ts is as opendiff left it, still conflicted.`;
       `conflict.ts` is still in the conflicted files. FileMerge's window may stay open
-      (macOS started it, not memegit); close it without saving. In Terminal, `ls` shows no
+      (macOS started it, not GitPerseus); close it without saving. In Terminal, `ls` shows no
       `conflict_BACKUP_…`, `_BASE_`, `_LOCAL_`, `_REMOTE_` file and no `conflict.ts.orig`.
 - [ ] Press `Open in opendiff` again. In FileMerge, choose a side for each difference,
       save (Cmd+S) and quit FileMerge. `conflict.ts` leaves the conflicted files and its
@@ -170,12 +170,12 @@ git merge feature/login   # stops with three conflicted files
       settings.` The operation log has no `git mergetool` entry (nothing ran). Back on
       opendiff, every `git mergetool` entry shows a note in place of the tool's output.
 - [ ] Set the tool back (`git config merge.tool opendiff`), open the file again and press
-      `Open in opendiff`. While the bar shows `Waiting for opendiff…`, quit memegit
-      (Cmd+Q). Start memegit again: the repository takes writes at once (no lock is left),
+      `Open in opendiff`. While the bar shows `Waiting for opendiff…`, quit GitPerseus
+      (Cmd+Q). Start GitPerseus again: the repository takes writes at once (no lock is left),
       and `conflict.ts` is still conflicted. Known gap: `ls` may show the
       `conflict_BACKUP_…`, `_BASE_`, `_LOCAL_` and `_REMOTE_` copies `git mergetool` made,
-      since the app quits before it can remove them; delete them. If memegit crashes
+      since the app quits before it can remove them; delete them. If GitPerseus crashes
       instead, FileMerge and `git mergetool` keep running, and Git stages the file when
       FileMerge is closed later, as when the command is typed.
 
-When finished, delete `~/memegit-smoke-14`.
+When finished, delete `~/perseus-smoke-14`.

@@ -1,6 +1,6 @@
 # GitHub
 
-You can connect memegit to your GitHub account.
+You can connect GitPerseus to your GitHub account.
 The app then answers GitHub's password questions for you over HTTPS, lists your repositories,
 creates and forks repositories, and works with pull requests.
 
@@ -17,7 +17,7 @@ creates and forks repositories, and works with pull requests.
 4. The dialog shows `1. Copy this code:` with the code and **Copy**, and `2. Enter it on
    GitHub:` with **Open GitHub**.
    Above them it says `GitHub opened in your browser. The code is copied: paste it there.`
-5. On GitHub, paste the code and approve memegit.
+5. On GitHub, paste the code and approve GitPerseus.
 6. Meanwhile the dialog says `Waiting for GitHub…`.
    Once you approve, it closes by itself.
 
@@ -41,7 +41,7 @@ Once connected:
   **Disconnect**;
 - under it: `HTTPS to github.com uses this sign-in.`
 
-When your sign-in cannot list your repositories, the row also says `memegit cannot list your
+When your sign-in cannot list your repositories, the row also says `GitPerseus cannot list your
 repositories yet.` with **Connect again**.
 Connecting again keeps the old sign-in until the new one arrives; cancelling keeps it.
 
@@ -56,7 +56,7 @@ this build.` and offers nothing.
   The app does this only when every address of the run is exactly `https://github.com/OWNER/REPO`
   (after Git's own address rewrites), the remote has one fetch address, the repository's own
   Git settings do not change how it connects, and Git is 2.46 or newer.
-  Otherwise your own credential helpers and prompts are used, as without memegit.
+  Otherwise your own credential helpers and prompts are used, as without GitPerseus.
 - **List your repositories** in the **GitHub** tab of Add a remote, and in **Choose from
   GitHub…** where a GitHub address is typed.
   See [Remotes](remotes.md).
@@ -114,7 +114,7 @@ While you are not connected, a line says `Connect to GitHub to fork repositories
 ### The new remote's address
 
 A remote added by Publish or by Fork gets an SSH address (`git@github.com:OWNER/REPO.git`) when
-memegit has its own SSH key, else an HTTPS address (`https://github.com/OWNER/REPO.git`).
+GitPerseus has its own SSH key, else an HTTPS address (`https://github.com/OWNER/REPO.git`).
 
 ### Field checks
 
@@ -135,24 +135,24 @@ The Publish and New repository forms check the fields as you type:
 - `Connect to GitHub to use HTTPS without a password.`, with **Connect…**, when a run could have
   used the sign-in and you are not connected.
   It is shown once per repository while the app runs.
-- `This repository's own Git settings change how it connects. memegit will not use your GitHub
+- `This repository's own Git settings change how it connects. GitPerseus will not use your GitHub
   sign-in here.`
-- `This repository runs its own program when you push. memegit will not use your GitHub sign-in
+- `This repository runs its own program when you push. GitPerseus will not use your GitHub sign-in
   for pushes here.`
 
-## When memegit has no access to a repository
+## When GitPerseus has no access to a repository
 
 When a fetch, pull or push (by hand, or the automatic fetch) fails on a remote whose address is
-a `github.com` repository while you are connected, memegit asks GitHub once whether your sign-in
+a `github.com` repository while you are connected, GitPerseus asks GitHub once whether your sign-in
 can reach that repository: the one Git really fetches from or pushes to (the remote's address, or
 its push address, after your `insteadOf` and `pushInsteadOf` rules); when that is not one
 `github.com` repository, nothing is asked. A run that fails on many remotes asks about at most 8
 of them; the others are asked about at a later failure. It asks nothing before a run, after a run that worked, when you are
 not connected, or for another server, and it remembers the answer for five minutes.
 
-The failure is never held up for long: memegit waits at most five seconds for GitHub's answers
+The failure is never held up for long: GitPerseus waits at most five seconds for GitHub's answers
 (the remotes of one run are asked at the same time), and **Cancel** shows the failure at once.
-Without an answer by then, the failure is shown as Git said it, and memegit does not ask about
+Without an answer by then, the failure is shown as Git said it, and GitPerseus does not ask about
 that repository again for a minute.
 
 When the answer explains the failure, the failure's notice says so instead of Git's line, gives
@@ -160,12 +160,12 @@ the reason, keeps Git's own words under it, and offers a button:
 
 | The notice says | Why | The button opens |
 | --- | --- | --- |
-| `memegit has no access to OWNER/REPO on GitHub`, with `GitHub refused memegit access to OWNER/REPO. If it belongs to an organisation, the organisation may need to approve memegit…` | GitHub refused the sign-in: usually the organisation has turned on OAuth app access restrictions and has not approved memegit. | **Grant access on GitHub**: memegit's page in your GitHub settings (Settings › Applications › Authorized OAuth Apps › memegit). Each organisation is listed there with **Grant** (if you are an owner of it) or **Request** (an owner of the organisation then has to approve the request). |
-| `memegit has no access to OWNER/REPO on GitHub`, with `GitHub does not show this repository to your GitHub account…` | GitHub answers as if the repository did not exist: the address is wrong, your account has no access to it, or its organisation has not approved memegit. | **Grant access on GitHub**: the same settings page. If the organisation is not listed there, check the address and your access to the repository. |
-| `memegit has no access to OWNER/REPO on GitHub`, with `The organisation OWNER uses single sign-on…` | The organisation uses SAML single sign-on and your sign-in has not been authorised for it yet. | **Sign in to the organisation**: the organisation's single sign-on page on GitHub (`github.com/orgs/OWNER/sso`). |
-| `Your GitHub account, or memegit's access, does not allow pushing to OWNER/REPO` | After a failed push only: GitHub lets your sign-in read the repository but not push to it. Your account may lack write access, or (for a public repository) its organisation may not have approved memegit. | **Open on GitHub**: the repository's page, where you can fork it or ask for access. Beside it, **Grant access on GitHub** opens memegit's settings page. |
+| `GitPerseus has no access to OWNER/REPO on GitHub`, with `GitHub refused GitPerseus access to OWNER/REPO. If it belongs to an organisation, the organisation may need to approve GitPerseus…` | GitHub refused the sign-in: usually the organisation has turned on OAuth app access restrictions and has not approved GitPerseus. | **Grant access on GitHub**: GitPerseus's page in your GitHub settings (Settings › Applications › Authorized OAuth Apps › GitPerseus). Each organisation is listed there with **Grant** (if you are an owner of it) or **Request** (an owner of the organisation then has to approve the request). |
+| `GitPerseus has no access to OWNER/REPO on GitHub`, with `GitHub does not show this repository to your GitHub account…` | GitHub answers as if the repository did not exist: the address is wrong, your account has no access to it, or its organisation has not approved GitPerseus. | **Grant access on GitHub**: the same settings page. If the organisation is not listed there, check the address and your access to the repository. |
+| `GitPerseus has no access to OWNER/REPO on GitHub`, with `The organisation OWNER uses single sign-on…` | The organisation uses SAML single sign-on and your sign-in has not been authorised for it yet. | **Sign in to the organisation**: the organisation's single sign-on page on GitHub (`github.com/orgs/OWNER/sso`). |
+| `Your GitHub account, or GitPerseus's access, does not allow pushing to OWNER/REPO` | After a failed push only: GitHub lets your sign-in read the repository but not push to it. Your account may lack write access, or (for a public repository) its organisation may not have approved GitPerseus. | **Open on GitHub**: the repository's page, where you can fork it or ask for access. Beside it, **Grant access on GitHub** opens GitPerseus's settings page. |
 
-The account is named by its login when memegit knows it. Any other answer, or no answer, leaves
+The account is named by its login when GitPerseus knows it. Any other answer, or no answer, leaves
 the failure as Git said it. When a **Fetch all** finds something on several remotes, each gets a
 notice of its own, with its own repository and button.
 
@@ -179,16 +179,16 @@ headline) and the remote's menu offers the same buttons, ending in `…`. The ma
 
 The automatic fetch shows its notice once per finding and remote, not every minute. Nothing of
 this is saved: a restart starts without marks. The button of an older notice whose finding has
-gone opens nothing and says `memegit no longer finds an access problem with OWNER/REPO. Fetch or
+gone opens nothing and says `GitPerseus no longer finds an access problem with OWNER/REPO. Fetch or
 push again to check.`
 
 The repository list (Add a remote's **GitHub** tab, **Choose from GitHub…**) ends with `Missing a
-repository? Its organisation may not have approved memegit.` and **Grant access on GitHub**,
+repository? Its organisation may not have approved GitPerseus.` and **Grant access on GitHub**,
 which opens the same settings page.
 
 ## The SSH key
 
-memegit can make an SSH key of its own and add it to your GitHub account, so that SSH addresses
+GitPerseus can make an SSH key of its own and add it to your GitHub account, so that SSH addresses
 on `github.com` work without setting up a key yourself.
 
 1. Connect to GitHub.
@@ -196,8 +196,8 @@ on `github.com` work without setting up a key yourself.
    The button reads `Adding the key to GitHub…` meanwhile.
 3. The row then says `SSH key added to GitHub`, with the key's fingerprint and **Remove key**.
 
-- On GitHub, the key is titled `memegit (YYYY-MM-DD)`, with the local date it was made, for
-  example `memegit (2026-12-25)`.
+- On GitHub, the key is titled `GitPerseus (YYYY-MM-DD)`, with the local date it was made, for
+  example `GitPerseus (2026-12-25)`.
 - The key has no passphrase.
 - It is used for a remote when any of that remote's addresses is an SSH address on
   `github.com`.
@@ -233,43 +233,43 @@ Press **Disconnect** in the **Account** row.
 - The token GitHub gives is never shown, never written to the operation log, and never sent to
   the app's window.
 - The device code behind the short code is never shown or logged.
-- memegit's own requests go only to `github.com` and `api.github.com`, over HTTPS.
+- GitPerseus's own requests go only to `github.com` and `api.github.com`, over HTTPS.
   Git itself contacts whatever addresses your remotes name.
 
 ## If something goes wrong
 
 - `The code expired before it was entered on GitHub. Connect again to get a new one.`
   Press **Connect to GitHub** again.
-- `Access was not granted on GitHub, so memegit is not connected.`
+- `Access was not granted on GitHub, so GitPerseus is not connected.`
   You refused on GitHub; connect again if you meant to approve.
 - `Could not reach GitHub. Check the connection and try again.`
 - `Connecting to GitHub stopped before it finished. Connect again.`
-- `GitHub refused the sign-in: device flow is not enabled for memegit's GitHub app.`
+- `GitHub refused the sign-in: device flow is not enabled for GitPerseus's GitHub app.`
   This build cannot connect; there is nothing you can change in the app.
 - `GitHub no longer accepts this sign-in. Connect again.`
-  GitHub refused the sign-in memegit kept, so it was forgotten.
+  GitHub refused the sign-in GitPerseus kept, so it was forgotten.
   Press **Connect to GitHub**.
 - `Could not delete the sign-in from the Keychain.`
   Disconnecting did not finish; check that the Keychain is unlocked, then press **Disconnect**
   again.
 - `Could not copy the code. Select it and press ⌘C.` (Ctrl+C on Windows and Linux)
-- `GitHub gave an answer memegit does not understand. Try again later.`
-- `Could not keep the sign-in in the Keychain, so memegit is not connected.`
+- `GitHub gave an answer GitPerseus does not understand. Try again later.`
+- `Could not keep the sign-in in the Keychain, so GitPerseus is not connected.`
   Check that the Keychain is unlocked, then connect again.
-- `memegit could not sign in to GitHub for this run. Connect again, or ask the organisation to
-  allow memegit.`
+- `GitPerseus could not sign in to GitHub for this run. Connect again, or ask the organisation to
+  allow GitPerseus.`
   The notice offers **Connect…**.
 - `GitHub refused this push: your account cannot write to this repository. Fork it with Fork on
   GitHub… on the remote's menu, then push to your fork.`
-- `memegit already has an SSH key. Remove it first to make a new one.`
+- `GitPerseus already has an SSH key. Remove it first to make a new one.`
 - `An SSH key is already being made.`
   Wait for the first press to finish.
 - `GitHub did not add the key:` followed by GitHub's reason, for example `key is already in use.`
   No key is left on your Mac.
-- `Half of memegit's SSH key is left from before: FILE, without its private key. The key may
+- `Half of GitPerseus's SSH key is left from before: FILE, without its private key. The key may
   still be listed on GitHub: github.com/settings/keys. Delete the file to make a new key.`
   Delete that file, and the key on GitHub if it is listed, then make a new key.
-- `A leftover file could not be removed: FILE. memegit does not use it; you can delete it.`
+- `A leftover file could not be removed: FILE. GitPerseus does not use it; you can delete it.`
 
 When creating, publishing or forking fails, the dialog stays open with your fields, or a notice
 says what was made:

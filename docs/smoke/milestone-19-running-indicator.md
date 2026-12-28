@@ -13,8 +13,8 @@ host.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build` (see `README.md`).
-- Git 2.35 or newer, as memegit needs (`git --version`). The `reference-transaction` hook below
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build` (see `README.md`).
+- Git 2.35 or newer, as GitPerseus needs (`git --version`). The `reference-transaction` hook below
   runs on every Git from 2.28.
 - Test repositories whose hooks make each write take a few seconds:
 
@@ -37,7 +37,7 @@ You need:
   `side` is a second clone of `remote.git`: the steps push commits from it, so a fetch in `work`
   has something to bring.
 
-Open `/tmp/mg19/work` and `/tmp/mg19/other` in memegit, each in its own tab.
+Open `/tmp/mg19/work` and `/tmp/mg19/other` in GitPerseus, each in its own tab.
 
 ## 1. Nothing at the top, one item at the bottom left
 
@@ -80,7 +80,7 @@ five seconds or more; start another switch (to `feat`, then back) whenever the i
 
 1. [ ] In a terminal, make a commit to push:
    `git -C /tmp/mg19/work commit -q --allow-empty --no-verify -m two` (it takes about eight
-   seconds, because of the hook). In memegit, click **Push**, and at once right-click `feat` →
+   seconds, because of the hook). In GitPerseus, click **Push**, and at once right-click `feat` →
    `New branch…`. The push holds for about eight seconds, while it updates `origin/main`. Meanwhile
    the dialog says `Wait for “Pushing work” to finish.`, **Create branch** is dimmed, Enter does
    nothing, and the name field still takes typing. Type `topic`. When the push ends, that line

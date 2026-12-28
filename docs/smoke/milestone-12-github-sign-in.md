@@ -13,8 +13,8 @@ takes about thirty minutes.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build`. Start
-  `target/release/bundle/macos/memegit.app` from Finder or the Dock. Revert
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build`. Start
+  `target/release/bundle/macos/GitPerseus.app` from Finder or the Dock. Revert
   `src-tauri/Cargo.toml` afterwards if the build changed it.
 - A GitHub account you may add an SSH key to, and a repository of yours on GitHub.
 - Keychain Access (in /System/Applications/Utilities) and Terminal.
@@ -23,14 +23,14 @@ You need:
 
 - [ ] 1.1 Open Settings (⌘,). The `GitHub` section reads `GitHub sign-in is not set up in
   this build.` and has no button.
-- [ ] 1.2 In Keychain Access, search `com.memegit.app.github`: nothing is found, and
+- [ ] 1.2 In Keychain Access, search `com.gitperseus.app.github`: nothing is found, and
   opening Settings did not ask for Keychain access.
 
 ## 2. Connect
 
 With a build that has the client id:
 
-- [ ] 2.1 Quit and start memegit. The first window appears as fast as before; Keychain
+- [ ] 2.1 Quit and start GitPerseus. The first window appears as fast as before; Keychain
   Access shows no prompt at launch.
 - [ ] 2.2 Open Settings. The `GitHub` section shows `Connect to GitHub`.
 - [ ] 2.3 Click it. A dialog `Connect to GitHub` shows `Asking GitHub for a code…`, then
@@ -42,8 +42,8 @@ With a build that has the client id:
   keys (write:public_key). Within a few seconds the dialog closes by itself and the
   section reads `Connected as <your login>` with `Disconnect`, and `Generate an SSH key
   and add it to GitHub`.
-- [ ] 2.7 In Keychain Access, search `com.memegit.app.github`: one item. In Finder, open
-  `~/Library/Application Support/com.memegit.app/`: `settings.json` does not contain the
+- [ ] 2.7 In Keychain Access, search `com.gitperseus.app.github`: one item. In Finder, open
+  `~/Library/Application Support/com.gitperseus.app/`: `settings.json` does not contain the
   token (open it in TextEdit; it has no `gho_` text).
 - [ ] 2.8 Open the operation log panel: no entry mentions GitHub's token or the device
   code.
@@ -53,22 +53,22 @@ With a build that has the client id:
 - [ ] 3.1 Disconnect, then Connect again, and click `Cancel`. The dialog closes; the section
   still shows `Connect to GitHub`.
 - [ ] 3.2 Connect again; on GitHub click `Cancel` instead of approving. The dialog reads
-  `Access was not granted on GitHub, so memegit is not connected.` with `Close`.
+  `Access was not granted on GitHub, so GitPerseus is not connected.` with `Close`.
 - [ ] 3.3 Turn Wi-Fi off and click Connect. The dialog reads `Could not reach GitHub. Check
   the connection and try again.` Turn Wi-Fi on.
 - [ ] 3.4 (Optional, 15 minutes) Connect and wait without entering the code. The dialog
   reads `The code expired before it was entered on GitHub. Connect again to get a new
   one.`
-- [ ] 3.5 After each, Keychain Access finds no `com.memegit.app.github` item.
+- [ ] 3.5 After each, Keychain Access finds no `com.gitperseus.app.github` item.
 
 ## 4. Add a key
 
 - [ ] 4.1 Connect, then click `Generate an SSH key and add it to GitHub`. The section reads
   `SSH key added to GitHub` with a fingerprint `SHA256:…` and `Remove key`.
-- [ ] 4.2 On github.com/settings/keys a key titled `memegit (YYYY-MM-DD)` (today) is listed
+- [ ] 4.2 On github.com/settings/keys a key titled `GitPerseus (YYYY-MM-DD)` (today) is listed
   with the same fingerprint.
-- [ ] 4.3 In Terminal: `ls -la ~/Library/Application\ Support/com.memegit.app/ssh` shows
-  the folder `drwx------` and `memegit_ed25519` `-rw-------`.
+- [ ] 4.3 In Terminal: `ls -la ~/Library/Application\ Support/com.gitperseus.app/ssh` shows
+  the folder `drwx------` and `perseus_ed25519` `-rw-------`.
 
 ## 5. Use the key
 
@@ -78,7 +78,7 @@ With a build that has the client id:
   Pull, then Push a new commit: each succeeds with no passphrase prompt.
 - [ ] 5.3 Clone `git@github.com:OWNER/REPO.git` into a new folder: it succeeds.
 - [ ] 5.4 In that repository run `git config core.sshCommand "ssh -o IdentitiesOnly=yes"`
-  in Terminal and Fetch in memegit: it fails with `Permission denied (publickey)` (memegit
+  in Terminal and Fetch in GitPerseus: it fails with `Permission denied (publickey)` (GitPerseus
   adds nothing when you chose your own SSH command). Then `git config --unset
   core.sshCommand`.
 
@@ -93,6 +93,6 @@ With a build that has the client id:
 ## 7. A revoked sign-in
 
 - [ ] 7.1 Connect. On GitHub, Settings → Applications → Authorized OAuth Apps, revoke the
-  app. In memegit click `Generate an SSH key and add it to GitHub`. A notice says `GitHub no
+  app. In GitPerseus click `Generate an SSH key and add it to GitHub`. A notice says `GitHub no
   longer accepts this sign-in. Connect again.`; the section shows `Connect to GitHub` and
   the same sentence; no key files were left in the `ssh` folder.

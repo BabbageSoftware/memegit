@@ -1,12 +1,12 @@
 # Architecture
 
-memegit is a Git client for macOS. It is a Tauri 2 app: a Rust core that knows Git, a thin Rust
+GitPerseus is a Git client for macOS. It is a Tauri 2 app: a Rust core that knows Git, a thin Rust
 layer that serves commands to the window, and a React interface in the window's webview. This page
 is the whole app on one page. Each section links to the page that goes deeper.
 
 ## Processes
 
-**The app.** One macOS process, `memegit`. Its main thread runs the window and the webview. Tauri's
+**The app.** One macOS process, `perseus`. Its main thread runs the window and the webview. Tauri's
 async runtime takes the commands the interface sends. Reads and the commands that work on the
 session or the settings file move to a blocking thread; writes run as async tasks that wait for
 their turn in the repository's write queue. No command touches a repository on the main thread.
@@ -25,7 +25,7 @@ core's own file writes, named under the last rule below. Git also reads the stat
 that configures a filter driver.
 
 **The prompt helper.** When Git or SSH needs a username, password or passphrase, they run
-`memegit-askpass`, shipped inside the app. It asks the running app over a private socket and prints
+`perseus-askpass`, shipped inside the app. It asks the running app over a private socket and prints
 the answer the person typed.
 
 **The terminal's shell.** Each embedded terminal runs the person's login shell in a
@@ -33,19 +33,19 @@ pseudo-terminal.
 
 ## Crates
 
-**`src-tauri` (`memegit`).** The app crate: the commands (`src-tauri/src/commands/`), the shared
+**`src-tauri` (`perseus`).** The app crate: the commands (`src-tauri/src/commands/`), the shared
 state of sessions, tabs and graphs (`state.rs`), the settings file (`settings.rs`), the events
 (`events.rs`), the background fetch timer (`auto_fetch.rs`) and the startup (`lib.rs`). It holds no
 Git logic.
 
-**`crates/core` (`memegit-core`).** All Git logic, with no Tauri dependency: opening repositories,
+**`crates/core` (`perseus-core`).** All Git logic, with no Tauri dependency: opening repositories,
 every read, the commit graph, the file watcher, every write through the write queue, the steps and
 their undo, the operation log, the prompt hub, the GitHub sign-in, and the terminal.
 
-**`crates/askpass` (`memegit-askpass`).** The prompt helper. "Started by Git and SSH many times:
+**`crates/askpass` (`perseus-askpass`).** The prompt helper. "Started by Git and SSH many times:
 standard library only" (`crates/askpass/Cargo.toml`); it links nothing of the core.
 
-**`crates/fixtures` (`memegit-fixtures`).** A build tool that writes the benchmark repositories
+**`crates/fixtures` (`perseus-fixtures`).** A build tool that writes the benchmark repositories
 every speed gate measures against. Never shipped.
 
 ## Folders
@@ -91,7 +91,7 @@ Elsewhere:
 - [../reference/commands.md](../reference/commands.md): every command the interface can call.
 - [../reference/events.md](../reference/events.md): every event and its payload.
 - [../reference/settings.md](../reference/settings.md): every field of the settings file.
-- [../reference/git-config.md](../reference/git-config.md): the Git settings memegit reads and
+- [../reference/git-config.md](../reference/git-config.md): the Git settings GitPerseus reads and
   writes.
 
 ## The rules that shape everything
@@ -123,9 +123,9 @@ real `git` through the core's `GitRunner`, inside that repository's write queue,
 clone and `git init` run before the repository has a queue. Inside its write turn the core also
 writes some files itself: an edited conflict file saved to the working tree; a conflicted file
 resolved automatically, with its earlier content and the run's record in
-`<git dir>/memegit/auto-resolve`; the interactive
+`<git dir>/perseus/auto-resolve`; the interactive
 rebase's own files in the git directory; when a step is recorded, index copies in
-`<git dir>/memegit/undo` and the content of the files it may change, saved as unreachable blobs;
+`<git dir>/perseus/undo` and the content of the files it may change, saved as unreachable blobs;
 when a step is undone, those bytes written back to the working tree (folders, files, links, the
 executable bit) and an index copy put in place through `index.lock`; and the clean-up after a merge
 tool run. A failed clone removes what it made. In the interface, every write to an open repository

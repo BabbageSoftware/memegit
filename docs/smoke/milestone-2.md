@@ -11,10 +11,10 @@ You need:
   project folder, made by `npm run fixtures`) or any repository with tens of
   thousands of commits.
 - A small test repository with awkward files, made by pasting these lines into
-  Terminal (they create `memegit-smoke` on the Desktop; delete it afterwards):
+  Terminal (they create `perseus-smoke` on the Desktop; delete it afterwards):
 
 ```sh
-mkdir -p ~/Desktop/memegit-smoke && cd ~/Desktop/memegit-smoke && git init -q
+mkdir -p ~/Desktop/perseus-smoke && cd ~/Desktop/perseus-smoke && git init -q
 printf 'hello\nworld\n' > notes.txt && git add . && git commit -qm "First commit"
 head -c 4000 /dev/urandom > picture.bin
 head -c 9000000 /dev/zero | tr '\0' 'x' | fold -w 100 > large.txt
@@ -29,13 +29,13 @@ A second paragraph, with <i>tags</i> that stay as text.'
 
 - [ ] 0. Build the app if you have not since the last change: in the project
   folder, run `npm ci && npm run tauri build` (see `README.md`).
-- [ ] 1. Quit memegit if it is running and open it (double-click `memegit.app` in
+- [ ] 1. Quit GitPerseus if it is running and open it (double-click `GitPerseus.app` in
   the project's `target/release/bundle/macos` folder). Open the large repository
   with **Open…**.
   The graph shows its first rows within about a second.
 - [ ] 2. With Appearance set to Light, look closely at the graph: lines, dots
   and text are sharp, not blurry or doubled, on the Retina display. The colours
-  are memegit's own (warm off-white background, orange accent).
+  are GitPerseus's own (warm off-white background, orange accent).
 - [ ] 3. Switch Appearance to Dark. Without restarting, the whole window turns
   dark, the graph redraws in its dark colours and stays sharp. Switch back to
   Light: it follows again.
@@ -73,7 +73,7 @@ A second paragraph, with <i>tags</i> that stay as text.'
 
 ## Tabs
 
-- [ ] 6. Open the `memegit-smoke` repository too, so there are two tabs. Close
+- [ ] 6. Open the `perseus-smoke` repository too, so there are two tabs. Close
   and reopen the large repository's tab, and while its graph is still loading
   switch to the other tab and straight back. The graph finishes loading and
   shows its rows; nothing is blank or stuck.
@@ -85,7 +85,7 @@ A second paragraph, with <i>tags</i> that stay as text.'
 
 ## Commit details
 
-- [ ] 7. In `memegit-smoke`, before you click anything, the right-hand pane shows
+- [ ] 7. In `perseus-smoke`, before you click anything, the right-hand pane shows
   the working changes (none here: every file is committed). Click the newest
   commit. The right-hand pane shows its
   message, the author with date, its id and its parent, and the list of changed
@@ -146,12 +146,12 @@ A second paragraph, with <i>tags</i> that stay as text.'
 
 ## A repository folder that disappears
 
-- [ ] 18. With `memegit-smoke` open in its tab, a commit selected and a diff
-  showing, move the `memegit-smoke` folder to the Trash in Finder. Within a few
+- [ ] 18. With `perseus-smoke` open in its tab, a commit selected and a diff
+  showing, move the `perseus-smoke` folder to the Trash in Finder. Within a few
   seconds the window says the repository is no longer available and that its
   folder was moved or deleted, and to close the tab; the graph, details and diff
   panel are gone, and no error messages keep appearing.
-- [ ] 19. Switch to the other tab and back. The `memegit-smoke` tab still says
+- [ ] 19. Switch to the other tab and back. The `perseus-smoke` tab still says
   the repository is no longer available. Close the tab with its **×**.
   (Put the folder back from the Trash, or empty it, afterwards.)
 

@@ -7,8 +7,8 @@ what you saw next to the step.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build`. Start
-  `target/release/bundle/macos/memegit.app` from Finder or the Dock, not from a terminal.
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build`. Start
+  `target/release/bundle/macos/GitPerseus.app` from Finder or the Dock, not from a terminal.
   Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
 - A bare repository to act as the remote and two clones of it, made in a terminal:
 
@@ -20,7 +20,7 @@ You need:
   cd work && git pull -q && cd ..
   ```
 
-  `work` is opened in memegit; `other` is where you push from to give it something new.
+  `work` is opened in GitPerseus; `other` is where you push from to give it something new.
 - A second repository with no remote: `git init -q ~/af-smoke/lonely`.
 
 ## 1. The setting
@@ -64,7 +64,7 @@ You need:
 
 ## 5. Failure
 
-- [ ] In a terminal: `cd ~/af-smoke/work && git remote set-url origin https://github.com/memegit-smoke/does-not-exist.git`.
+- [ ] In a terminal: `cd ~/af-smoke/work && git remote set-url origin https://github.com/perseus-smoke/does-not-exist.git`.
 - [ ] Within ten seconds one notification `Auto fetch failed for work` appears, with Git's
   output and `Show in operation log`; no password dialog appears; the status bar shows
   `Auto fetch failing` in red, and the receipt of your last step is still beside it.
@@ -97,5 +97,5 @@ You need:
 
 ## 7. Gates
 
-- [ ] `npm run check` exits 0; `cargo bench -p memegit-core -- --gate` reports every gate
+- [ ] `npm run check` exits 0; `cargo bench -p perseus-core -- --gate` reports every gate
   `PASS` or `pass`.

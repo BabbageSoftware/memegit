@@ -1,6 +1,6 @@
 # Git configuration keys
 
-This page lists the Git configuration keys memegit names in its own code: the keys it reads,
+This page lists the Git configuration keys GitPerseus names in its own code: the keys it reads,
 the keys it writes to a repository's configuration, and the settings it gives one Git command
 only. Git and the library the core reads repositories with (gix) read many more keys
 themselves (`core.excludesFile` for the ignore rules, the keys a fetch refspec or an upstream
@@ -30,10 +30,10 @@ Rules that hold across the page:
 
 | Key | How | Feature | Value written |
 | --- | --- | --- | --- |
-| `memegit.activeRemote` | `git config --local --replace-all -- memegit.activeRemote <name>` | choosing the active remote (`remote_set_active`); adding a remote (`remote_add`): the new remote when it is the first, or the remote active before when the add alone would change which one is active | refused unless the name is, byte for byte, one `git remote` lists, does not start with `-` and is not `.`; a name outside the remote name rule is logged as `<name>` |
-| `memegit.activeRemote` | `git config --local --replace-all -- memegit.activeRemote <name>` | renaming a remote (`remote_rename`), after `git remote rename`: the new name when the key named the old one; otherwise the remote active before, when the rename alone would make another remote active | the new name passed the add-remote name check; the remote active before is one `git remote` listed; logged as it is |
-| `memegit.activeRemote` | `git config --local --unset-all -- memegit.activeRemote`, run by the app after `git remote remove` | removing the remote the key names (`remote_remove`) | — |
-| `memegit.activeRemote` | `--replace-all` or `--unset-all`, as above | the undos of choosing the active remote, adding, renaming and removing a remote | see [Undo](#what-undo-does-with-a-key) |
+| `perseus.activeRemote` | `git config --local --replace-all -- perseus.activeRemote <name>` | choosing the active remote (`remote_set_active`); adding a remote (`remote_add`): the new remote when it is the first, or the remote active before when the add alone would change which one is active | refused unless the name is, byte for byte, one `git remote` lists, does not start with `-` and is not `.`; a name outside the remote name rule is logged as `<name>` |
+| `perseus.activeRemote` | `git config --local --replace-all -- perseus.activeRemote <name>` | renaming a remote (`remote_rename`), after `git remote rename`: the new name when the key named the old one; otherwise the remote active before, when the rename alone would make another remote active | the new name passed the add-remote name check; the remote active before is one `git remote` listed; logged as it is |
+| `perseus.activeRemote` | `git config --local --unset-all -- perseus.activeRemote`, run by the app after `git remote remove` | removing the remote the key names (`remote_remove`) | — |
+| `perseus.activeRemote` | `--replace-all` or `--unset-all`, as above | the undos of choosing the active remote, adding, renaming and removing a remote | see [Undo](#what-undo-does-with-a-key) |
 | `branch.<b>.remote`, `branch.<b>.merge` | `git branch --set-upstream-to=<remote>/<name> -- <b>` when the remote branch is fetched here, else `git config --local --replace-all -- <key> <value>` for each | setting an upstream (`set_upstream`), a push that sets the upstream, matching upstreams after adding a remote | the remote is, byte for byte, one `git remote` listed in the turn and may reach Git; the name passes `git check-ref-format --branch` and the app's shape check; `merge` is `refs/heads/<name>`; a cancel never leaves one setting without the other, on either route (it is seen once, before the first write: then nothing is written; `git branch --set-upstream-to`, the `git config` writes and any putting back run with a token that never fires; removing the upstream with `git branch --unset-upstream` is the same: a cancel before it removes nothing, and once it starts it finishes); when the second write fails, the first is put back (`put_back`) when every earlier entry is `.` or a usable configured remote, else unset; each value logged as `<value>` |
 | `branch.<b>.remote`, `branch.<b>.merge` | `git branch --unset-upstream -- <b>` | removing an upstream | refused when none is configured |
 | `branch.<b>.remote`, `branch.<b>.merge` | written by Git | `git push --set-upstream`; checking out a remote branch (`git switch --create <local> --track --end-of-options refs/remotes/<remote>/<name>`); a clone | — |
@@ -45,7 +45,7 @@ Rules that hold across the page:
 
 | Key | Read how | Feature | How the value is treated |
 | --- | --- | --- | --- |
-| `memegit.activeRemote` | in-process, the repository's own file only (local, level 0: no include, no global or system file) | the active remote in the references read, every write that defaults to it | text only; compared, byte for byte, with the configured remotes' names that may reach Git (not empty, not starting with `-`, not `.`); no match: `origin`, else the first remote by name; never passed to Git as read. Only an undo writes back a value it recorded, and only one that passes the remote name rule and names a configured remote (see [Undo](#what-undo-does-with-a-key)) |
+| `perseus.activeRemote` | in-process, the repository's own file only (local, level 0: no include, no global or system file) | the active remote in the references read, every write that defaults to it | text only; compared, byte for byte, with the configured remotes' names that may reach Git (not empty, not starting with `-`, not `.`); no match: `origin`, else the first remote by name; never passed to Git as read. Only an undo writes back a value it recorded, and only one that passes the remote name rule and names a configured remote (see [Undo](#what-undo-does-with-a-key)) |
 | `branch.<b>.remote` | in-process, every file Git reads; the last value | upstreams: the branch list, push, pull, the pull request dialog | counts only when it is `.` or, byte for byte, a configured remote that may reach Git; a value that is not text counts as unset; anything else is "no upstream" and is never carried ([../architecture/reads.md](../architecture/reads.md#upstreams)) |
 | `branch.<b>.merge` | in-process, every file Git reads | as above | counts only when set exactly once, as `refs/heads/NAME` with a valid NAME not starting with `-`; otherwise "no upstream"; the reads never place a value that fails in an argument or a log. One exception: the undo of removing a remote writes back each tracking branch's `branch.<b>.merge` as stored, checked only for being text and for secrets, not for this shape; it goes after `--` and is logged as `<value>` (`steps/remotes.rs`) |
 | `branch.<b>.mergeoptions` | in-process, presence only | the forecast | set for the current branch: a merge's forecast is `Unknown` |
@@ -125,7 +125,7 @@ one given through the environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`,
 | `gc.auto=0`, `maintenance.auto=false` | environment (`hold_gc`) | every command run through the repository's write turn while a step of a kind `refs::holds_gc` lists can be undone or finished | gc must not remove what an undo needs |
 | `commit.cleanup=verbatim`, `i18n.commitEncoding=UTF-8`, `rebase.updateRefs=false`, `rebase.rebaseMerges=false` | environment (`GitCmd::config`, `steering_config`) | every run of an interactive rebase the app started | each message's bytes kept as typed and labelled UTF-8; no other branch moved |
 | `mergetool.keepBackup=false` | `-c` | `git mergetool`, when the person's `mergetool.keepBackup` is not true | no `.orig` copy left beside the file |
-| `alias.memegit-tool-check=…` | `-c`, not logged | the check that the merge tool's program can be found | runs Git's own `get_merge_tool_path`; the tool's name is an argument, never part of the script |
+| `alias.perseus-tool-check=…` | `-c`, not logged | the check that the merge tool's program can be found | runs Git's own `get_merge_tool_path`; the tool's name is an argument, never part of the script |
 
 ## What undo does with a key
 
@@ -134,9 +134,9 @@ How each kind of step is undone, and what is never recorded, is on
 
 | Key | Step | Undo |
 | --- | --- | --- |
-| `memegit.activeRemote` | choosing the active remote | the earlier value written back with `--replace-all`, or the key unset when there was none. Not supported when the step's own record does not show the name it wrote (the name was not kept), or when the key held several values, or one that was not kept, before the step. Refused when the key no longer holds what the step wrote (`The active remote was changed since this step …`), when the remote the step made active is gone, or when the earlier remote is gone. A value is kept only when it passes the remote name rule and names a configured remote |
-| `memegit.activeRemote` | renaming or removing a remote | put back as it was before the step, when the step changed it: `--replace-all` with its one earlier value, or `--unset-all` when it was unset. Refused when it held several values, or one outside the remote name rule or naming no configured remote, or when that remote is gone and the same undo does not bring it back |
-| `memegit.activeRemote` | adding a remote | unset when the add wrote it, as the first remote or to keep the remote active before; the remote is then removed |
+| `perseus.activeRemote` | choosing the active remote | the earlier value written back with `--replace-all`, or the key unset when there was none. Not supported when the step's own record does not show the name it wrote (the name was not kept), or when the key held several values, or one that was not kept, before the step. Refused when the key no longer holds what the step wrote (`The active remote was changed since this step …`), when the remote the step made active is gone, or when the earlier remote is gone. A value is kept only when it passes the remote name rule and names a configured remote |
+| `perseus.activeRemote` | renaming or removing a remote | put back as it was before the step, when the step changed it: `--replace-all` with its one earlier value, or `--unset-all` when it was unset. Refused when it held several values, or one outside the remote name rule or naming no configured remote, or when that remote is gone and the same undo does not bring it back |
+| `perseus.activeRemote` | adding a remote | unset when the add wrote it, as the first remote or to keep the remote active before; the remote is then removed |
 | `branch.<b>.remote`, `branch.<b>.merge` | setting or removing an upstream | `git config --local --unset-all -- <key>` of what the step left, then `--add -- <key> <value>` of each earlier value, once they are still what the step left. Kept only when it is text, free of secrets, and in the upstream shape |
 | `branch.<b>.remote`, `branch.<b>.merge` | matching upstreams | the upstreams it set that are still as it set them are removed |
 | every `branch.<name>.*` entry of the repository's own file (`<common git dir>/config`) | deleting a branch; removing a worktree that deletes its branch | after the branch is made again, `git config --local --add -- <key> <value>` per entry, in file order; an entry written without a value goes back as `true`. The log, the plan and the half-way error show the value as `<value>`. Only `remote` and `merge` are checked, by shape: when either fails, both are left out. Nothing is asked about secrets, and a value that is not UTF-8 goes back with its invalid bytes replaced. The undo is not supported, before anything is written, when a key is not `branch.<name>.<var>` of exactly that branch with a variable name Git reads, or the name is empty or holds a newline or a NUL. Git's `branch -D` leaves the section of a branch whose name holds `]`, so that undo is refused ([../architecture/security.md](../architecture/security.md#stored-setting-values-an-undo-puts-back)) |
@@ -152,7 +152,7 @@ environment and gives it, in this order:
 
 1. The source environment: the person's login shell's, looked up once at launch
    (`EnvSource::start`, `write/env.rs`, at most `LOOKUP_TIMEOUT` = 5 s), less `PWD`, `OLDPWD`,
-   `SHLVL` and `_`; or the environment memegit was started with when the lookup fails. From
+   `SHLVL` and `_`; or the environment GitPerseus was started with when the lookup fails. From
    it the runner removes:
 
    | Removed | Why |
@@ -161,7 +161,7 @@ environment and gives it, in this order:
    | every `GIT_TRACE*` (`GIT_TRACE`, `GIT_TRACE_PACKET`, `GIT_TRACE_CURL`, `GIT_TRACE2*` among them) and `GIT_CURL_VERBOSE` (`TRACE_VARS`) | a trace writes the command's whole argument list, and for a run the GitHub sign-in answers the request's `Authorization` header, to standard error, which the log keeps and an error shows |
    | `GIT_CONFIG_PARAMETERS`, `GIT_EXEC_PATH`, `GIT_QUARANTINE_PATH`, `GIT_PREFIX`, `GIT_REFLOG_ACTION` (`GIT_CHILD_VARS`) | Git sets them for its own children; inherited, they would change what Git does |
    | `LC_ALL` | it would override `LC_MESSAGES`; its value is kept as `LANG` |
-   | `MEMEGIT_ASKPASS_SOCK`, `MEMEGIT_ASKPASS_TOKEN` | an inherited prompt socket or token is never used |
+   | `PERSEUS_ASKPASS_SOCK`, `PERSEUS_ASKPASS_TOKEN` | an inherited prompt socket or token is never used |
    | each name in the command's `env_remove` | for a run the GitHub sign-in answers: the names in `SIGN_IN_ENV_REMOVE` (`write/net.rs`) |
 
 2. The required variables:
@@ -183,7 +183,7 @@ environment and gives it, in this order:
    but `fetch`, `push`, `ls-remote` and `config`): the settings of the previous
    section, as `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` numbered after the inherited
    `GIT_CONFIG_COUNT` settings, and the new `GIT_CONFIG_COUNT`.
-4. The prompt socket and the run's token (`MEMEGIT_ASKPASS_SOCK`, `MEMEGIT_ASKPASS_TOKEN`),
+4. The prompt socket and the run's token (`PERSEUS_ASKPASS_SOCK`, `PERSEUS_ASKPASS_TOKEN`),
    when the run has a token.
 5. The command's own variables (`extra_env`), last, so they win. The runner adds two:
    - first among them, `GIT_SSH_COMMAND`, the one the app composes, when the command contacts a
@@ -211,9 +211,9 @@ Each child the runner starts for a command leads a process group of its own
 
 | Process | Environment |
 | --- | --- |
-| `git status --porcelain=v2 -z` (the status read when a filter driver is configured) | the login shell's environment when one is given, else the one memegit was started with; less `REDIRECT_VARS` and `GIT_CHILD_VARS`, plus `NO_PROMPT_ENV` and `GIT_OPTIONAL_LOCKS=0`; stopped after 10 s |
-| `git init --quiet` (`Repo::init`) | the environment memegit was started with, plus `NO_PROMPT_ENV` |
-| `git --version`, at launch (`platform/mod.rs`) | the environment memegit was started with, plus `LC_MESSAGES=C` |
+| `git status --porcelain=v2 -z` (the status read when a filter driver is configured) | the login shell's environment when one is given, else the one GitPerseus was started with; less `REDIRECT_VARS` and `GIT_CHILD_VARS`, plus `NO_PROMPT_ENV` and `GIT_OPTIONAL_LOCKS=0`; stopped after 10 s |
+| `git init --quiet` (`Repo::init`) | the environment GitPerseus was started with, plus `NO_PROMPT_ENV` |
+| `git --version`, at launch (`platform/mod.rs`) | the environment GitPerseus was started with, plus `LC_MESSAGES=C` |
 
 `NO_PROMPT_ENV` (`crates/core/src/repo.rs`) is `GIT_TERMINAL_PROMPT=0`,
 `SSH_ASKPASS_REQUIRE=force`, `GIT_EDITOR=true`, `GIT_SEQUENCE_EDITOR=true`,

@@ -1,6 +1,6 @@
 # Benchmarks and launch gates
 
-memegit's speed is held to numbers at two levels. The core's bench programs time the core's
+GitPerseus's speed is held to numbers at two levels. The core's bench programs time the core's
 functions on the benchmark repositories. The measurement scripts start the built app and time what
 the person would see. Most of them read the fixtures that `npm run fixtures` writes (see
 [fixtures.md](fixtures.md)); the `runner` and `watch` benches, `measure-launch.sh` and
@@ -16,10 +16,10 @@ passed. `cargo bench` builds them with the release profile ("the bench profile i
 Run them all with their gates:
 
 ```sh
-cargo bench -p memegit-core -- --gate
+cargo bench -p perseus-core -- --gate
 ```
 
-Run one with `cargo bench -p memegit-core --bench <name>`, adding `-- --gate` to apply its gate.
+Run one with `cargo bench -p perseus-core --bench <name>`, adding `-- --gate` to apply its gate.
 
 Each header says what the program measures:
 
@@ -82,7 +82,7 @@ isolation at all (`forecast`'s `git` helper, `graph`'s `priority_branches` and t
 `target/fixtures/tree`, before and after `watch::watch`. It has no gate. Run it with:
 
 ```sh
-cargo run --release -p memegit-core --example watch_memory
+cargo run --release -p perseus-core --example watch_memory
 ```
 
 ## The launch gates
@@ -91,7 +91,7 @@ The scripts in `scripts/` start the release app in measurement mode and judge wh
 
 ### What every script needs
 
-- A built app. Each script runs `target/release/memegit`, or the binary `MEMEGIT_BIN` names, and
+- A built app. Each script runs `target/release/perseus`, or the binary `PERSEUS_BIN` names, and
   stops with "run npm run tauri build first" when it is not there.
 - An unlocked screen: the scripts start the release app, and its windows appear briefly. Of the
   scripts' own headers, only `measure-launch.sh` says "Windows appear briefly"; the other three
@@ -141,7 +141,7 @@ self-tests in `npm test`.
 The app has a measurement mode for these scripts (`src-tauri/src/measure.rs`):
 
 ```text
-memegit --measure <out.json> [--repo <path>] [--scroll] [--stage] [--commits <n>] [--stay-open]
+perseus --measure <out.json> [--repo <path>] [--scroll] [--stage] [--commits <n>] [--stay-open]
 ```
 
 - Without `--measure <file>`, every other flag is ignored and the app starts normally. A bare

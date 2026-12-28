@@ -1,6 +1,6 @@
 # Settings
 
-This page lists everything memegit keeps for itself between runs: the settings file and each of
+This page lists everything GitPerseus keeps for itself between runs: the settings file and each of
 its fields, and what is kept elsewhere. How to change a setting is on
 [../user/settings.md](../user/settings.md). How saves are ordered and locked is on
 [../architecture/state-and-events.md](../architecture/state-and-events.md#the-settings-and-how-they-are-saved).
@@ -8,11 +8,11 @@ its fields, and what is kept elsewhere. How to change a setting is on
 ## The settings file
 
 - **Where:** `settings.json` in the app's configuration folder (`app_config_dir`). The app's
-  identifier is `com.memegit.app` (`src-tauri/tauri.conf.json`), so on macOS the file is
-  `~/Library/Application Support/com.memegit.app/settings.json`.
+  identifier is `com.gitperseus.app` (`src-tauri/tauri.conf.json`), so on macOS the file is
+  `~/Library/Application Support/com.gitperseus.app/settings.json`.
 - **Format:** JSON, written pretty-printed (`serde_json::to_vec_pretty`).
 - **How it is written** (`settings::save`): to a new, randomly named file in the same folder
-  (`.memegit-<12 hex digits>.tmp`, through the core's `create_temp`), created only if nothing has
+  (`.perseus-<12 hex digits>.tmp`, through the core's `create_temp`), created only if nothing has
   that name, so the new file is never a symbolic link (a link at that name is not followed) and
   two running copies of the app never write into one file; then renamed over `settings.json`. A
   failed save removes that file. The folder itself is used as it is: a folder that is a symbolic
@@ -27,12 +27,12 @@ its fields, and what is kept elsewhere. How to change a setting is on
   longer a repository from `recent`; and at exit (`save_at_exit`), when a change is not
   written yet. A failed setting change fails the command and changes nothing. A failed save of
   the tabs is kept for the run and said:
-  `Your open tabs and recent repositories could not be saved. memegit keeps them for this run
+  `Your open tabs and recent repositories could not be saved. GitPerseus keeps them for this run
   and tries again the next time a tab opens or closes or a setting changes.`
 - **How it is read** (`settings::read`, once at launch):
   - First, the temporary files of saves that never ended (the app was ended between making one
     and renaming it) are removed: each entry of the folder whose name is exactly
-    `.memegit-<12 lowercase hex digits>.tmp`, that is a regular file (a symbolic link is neither
+    `.perseus-<12 lowercase hex digits>.tmp`, that is a regular file (a symbolic link is neither
     followed nor removed), and that was last modified more than an hour ago, so the file of a save
     another running copy has in flight is never taken. A failure to list or remove is ignored.
   - No file: every default.
@@ -85,9 +85,10 @@ of one repository shares one list. A branch renamed in the app keeps its place o
 (`rename_priority_branch`); a pattern is never rewritten.
 
 A pattern is saved as the string typed, in the same list as the names. memegit 0.2.2 and earlier
-keep only the entries that are branch names when they read the file: a pattern is dropped on
-reading (the other entries of its list are kept, and a list left empty is dropped), and the next
-time such a version saves the settings the pattern is gone from the file.
+(GitPerseus was called memegit up to 0.2.2) keep only the entries that are branch names when they
+read the file: a pattern is dropped on reading (the other entries of its list are kept, and a list
+left empty is dropped), and the next time such a version saves the settings the pattern is gone
+from the file.
 
 Setting up git flow (`flow_setup`) adds to the repository's list, at the end: the production
 branch, then the development branch. Each is added only when it is not on the list already (by
@@ -115,9 +116,9 @@ effect once the core has saved it; there is no **Save** button.
 
 | What | Where | Changed by |
 | --- | --- | --- |
-| The active remote of a repository | `memegit.activeRemote` in the repository's own Git configuration ([git-config.md](git-config.md#written-to-the-repositorys-configuration)) | the remote's menu, adding a remote, renaming a remote, removing the active remote |
+| The active remote of a repository | `perseus.activeRemote` in the repository's own Git configuration ([git-config.md](git-config.md#written-to-the-repositorys-configuration)) | the remote's menu, adding a remote, renaming a remote, removing the active remote |
 | Git flow's branches and prefixes | `gitflow.*` in the repository's own Git configuration ([git-config.md](git-config.md#written-to-the-repositorys-configuration)) | **Settings** › **This repository** › **Git flow**, and the `Set up git flow` dialog |
-| The app's SSH key | `ssh/memegit_ed25519` and `ssh/memegit_ed25519.pub` in the app's configuration folder (`github::key`) | **Settings** › **GitHub** ([../user/github.md](../user/github.md)) |
+| The app's SSH key | `ssh/perseus_ed25519` and `ssh/perseus_ed25519.pub` in the app's configuration folder (`github::key`) | **Settings** › **GitHub** ([../user/github.md](../user/github.md)) |
 | The GitHub token | the login Keychain, never the settings file or Git's configuration ([../architecture/github.md](../architecture/github.md#where-the-token-lives-and-where-it-may-go)) | connecting and disconnecting GitHub |
 
 The GitHub token is not a setting.

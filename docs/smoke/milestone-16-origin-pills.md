@@ -15,8 +15,8 @@ This replaces two steps of `milestone-14-remote-icons.md`: there, step 3 (`origi
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build`. Start
-  `target/release/bundle/macos/memegit.app` from Finder or the Dock, not from a terminal.
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build`. Start
+  `target/release/bundle/macos/GitPerseus.app` from Finder or the Dock, not from a terminal.
   Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
 - VoiceOver (Cmd+F5) for section 4.
 - Three bare repositories and a clone, made in a terminal. `insteadOf` sends every fetch and
@@ -39,7 +39,7 @@ You need:
 
 ## 1. Same commit: one folded pill
 
-1. [ ] Open `~/op-smoke/work` in memegit. On the `base` row of the graph there is one pill for
+1. [ ] Open `~/op-smoke/work` in GitPerseus. On the `base` row of the graph there is one pill for
    the branch, `✓ main`, ending with GitHub's mark (the cat) in the pill's text colour. There is
    no separate `origin/main` pill on that row.
 2. [ ] On the `Fix the typo` row: one pill, `fix/typo`, ending with GitHub's mark. No
@@ -47,7 +47,7 @@ You need:
 3. [ ] Rest the pointer on the `✓ main` pill for a moment: a card shows `✓ main` with the mark
    and, under it, `On origin (github.com)`. The card lists no `origin/main` pill.
 4. [ ] Right-click the `fix/typo` pill's mark: the local branch's menu opens; press Escape.
-   Double-click the pill on its mark: memegit switches to the local branch `fix/typo` at once
+   Double-click the pill on its mark: GitPerseus switches to the local branch `fix/typo` at once
    (the `✓` moves to it), never to `origin/fix/typo`. Then double-click the `main` pill to
    switch back: the `✓` is on `main` again. The steps below need `main` checked out.
 5. [ ] In the left panel, under REMOTE → `origin`, the lines `main` and `fix/typo` are there as
@@ -63,7 +63,7 @@ You need:
    the name is not overlapped by it.
 9. [ ] Double-click the `origin/main` pill, on its mark: nothing happens, as before (its local
    branch, `main`, is already the current one). Its right-click menu is the remote branch's.
-10. [ ] Push from memegit (the toolbar's Push). When it is done, the `base` row has no
+10. [ ] Push from GitPerseus (the toolbar's Push). When it is done, the `base` row has no
     `origin/main` pill and `✓ main` on `Local only` ends with GitHub's mark again; no restart, no
     click needed.
 
@@ -104,7 +104,7 @@ You need:
 17. [ ] The `fix/typo` pill ends with GitHub's mark then GitLab's (the fox), one per kind of
     server; its card has `On origin (github.com)` then `On lab (gitlab.com)`.
 18. [ ] No `origin/HEAD` pill appears anywhere in the graph (Git's `origin/HEAD` only points at
-    `origin/main`, and memegit does not list it), and nothing else changed on `main`'s row.
+    `origin/main`, and GitPerseus does not list it), and nothing else changed on `main`'s row.
 19. [ ] The `gone/old` pill (a branch of no configured remote) starts with the generic server
     glyph (a box), then `gone/old`.
 20. [ ] Tags (`git tag v1 main` in the terminal) and other worktrees' pills look as before:

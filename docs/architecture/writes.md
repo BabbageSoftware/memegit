@@ -122,7 +122,7 @@ workspace denies clippy's `large_futures`, so an awaited future over 16 KB fails
 The environment comes from `crates/core/src/write/env.rs`: `EnvSource::start` asks the
 person's login shell for its environment once, on a thread of its own, and gives up after
 `LOOKUP_TIMEOUT` (5 seconds). Why the login shell: hooks and tools installed for the shell
-must be found. When the lookup fails, the environment memegit was started with is used, and
+must be found. When the lookup fails, the environment GitPerseus was started with is used, and
 the operation log says so once (`GitRunner::log_env_fallback`):
 `Could not read the login shell environment: <reason>` followed by
 `Git commands run with the inherited environment instead, so hooks and tools installed for
@@ -142,10 +142,10 @@ from an empty environment (`env_clear`), so nothing else reaches it.
      keeps and an error shows.
    - `GIT_CHILD_VARS`: `GIT_CONFIG_PARAMETERS`, `GIT_EXEC_PATH`, `GIT_QUARANTINE_PATH`,
      `GIT_PREFIX`, `GIT_REFLOG_ACTION`. Git sets them for its own children; inherited when
-     memegit is started from inside a hook or alias, they would change what Git does.
+     GitPerseus is started from inside a hook or alias, they would change what Git does.
    - `LC_ALL`, which would override `LC_MESSAGES`. Its value is kept as `LANG`, so its
      choice still holds for everything else.
-   - `MEMEGIT_ASKPASS_SOCK` and `MEMEGIT_ASKPASS_TOKEN`, so an inherited prompt socket or
+   - `PERSEUS_ASKPASS_SOCK` and `PERSEUS_ASKPASS_TOKEN`, so an inherited prompt socket or
      token is never used.
    - Each variable the command's `env_remove` names.
 2. The required variables: `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS` and `SSH_ASKPASS` (the
@@ -166,11 +166,11 @@ from an empty environment (`env_clear`), so nothing else reaches it.
 
 ### No command reaches into a submodule
 
-A memegit action never changes files inside a submodule's working tree because of
+A GitPerseus action never changes files inside a submodule's working tree because of
 `submodule.recurse`. With `submodule.recurse=true` in the person's configuration, Git makes the
 commands that write the working tree write inside each submodule too: a `switch` puts back a
 file edited there, a `merge --abort` or `cherry-pick --abort` does the same, a `restore` of the
-submodule's entry also empties the submodule's index. memegit's questions never name a file
+submodule's entry also empties the submodule's index. GitPerseus's questions never name a file
 inside a submodule and its undo keeps no copy of one, so that work would be lost for good.
 
 The rule lives in the runner, not at each call site: `command_config` (`runner.rs`) gives every
@@ -406,7 +406,7 @@ Merge, rebase, cherry-pick (one commit or a run), revert, reset.
 - Checks first (`ensure_not_stopped`): `A <operation> is in progress. Continue or abort it
   first.` and `Some files have unresolved conflicts. Resolve them first.`
 - Refusals: `There is no branch, tag or commit named "REV".`, `There is no commit <id> in
-  this repository.`, and for a merge commit `Commit <id> is a merge commit. memegit cannot
+  this repository.`, and for a merge commit `Commit <id> is a merge commit. GitPerseus cannot
   <action> a merge commit, because that needs a choice of which parent to compare it with.`
   A run of cherry-picks needs at least two commits and holds at most `MAX_PICKS`.
 - A hard reset is refused before Git runs when a tracked file was replaced on disk by a

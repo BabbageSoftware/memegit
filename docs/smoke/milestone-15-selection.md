@@ -12,11 +12,11 @@ from where the one before it left the repository.
 
 You need:
 
-- memegit built: in the project folder, `npm ci && npm run tauri build`. Start
-  `target/release/bundle/macos/memegit.app` from Finder or the Dock, not from a terminal.
+- GitPerseus built: in the project folder, `npm ci && npm run tauri build`. Start
+  `target/release/bundle/macos/GitPerseus.app` from Finder or the Dock, not from a terminal.
   Revert `src-tauri/Cargo.toml` afterwards if the build changed it.
 - VoiceOver (Cmd+F5) for the steps that name it.
-- Your own Git identity (`user.name`, `user.email`): what memegit commits in this walk (the
+- Your own Git identity (`user.name`, `user.email`): what GitPerseus commits in this walk (the
   cherry-picked commits, the rebased ones) follows your Git settings, as any commit you make in
   the app does.
 - Repositories made for this session, in a folder of their own. Copy these lines into
@@ -186,7 +186,7 @@ You need:
 8. [ ] Click `Eighth`. Press on `Sixth`, drag down to `Fourth`, and with the button still held
    press Escape. Only `Sixth` is selected. Let go: still only `Sixth`.
 9. [ ] Click `Eighth`. Press on `Sixth`, drag down to `Fourth`, and with the button still held
-   press ⌘Tab to another app. Let go, and come back to memegit: only `Sixth` is selected, and
+   press ⌘Tab to another app. Let go, and come back to GitPerseus: only `Sixth` is selected, and
    moving the pointer over the graph selects nothing.
 
 ## 4. Keys
@@ -241,7 +241,7 @@ Turn VoiceOver on for this section.
 3. [ ] Press ⌘K and type `commits`: among what the palette lists are the run's entries
    (`Cherry-pick 3 commits`, `Squash 3 commits…`, `Drop 3 commits…`, `Copy 3 commit ids`).
    Press Escape.
-4. [ ] Right-click `Fifth` and choose `Copy 3 commit ids`. In memegit's terminal press ⌘V: three
+4. [ ] Right-click `Fifth` and choose `Copy 3 commit ids`. In GitPerseus's terminal press ⌘V: three
    lines of 40 characters appear at the prompt. Press Ctrl+C. Run `~/sel-smoke/g -C
    ~/sel-smoke/repo log --format=%H -3 main~2`: the same three ids, in the same order (`Sixth`
    first).
@@ -250,7 +250,7 @@ Turn VoiceOver on for this section.
 6. [ ] Click `Eighth`, then Shift+click `Sixth` (the merge is in the run). Right-click it:
    `Cherry-pick 3 commits` is greyed out with the tip `These commits include a merge.`;
    `Squash 3 commits…`, `Drop 3 commits…` and `Rebase interactively from here…` are greyed out
-   with the tip `These commits include a merge. memegit does not rebase merges interactively.`;
+   with the tip `These commits include a merge. GitPerseus does not rebase merges interactively.`;
    `Copy 3 commit ids` is enabled. Press Escape.
 7. [ ] In a terminal: `~/sel-smoke/g -C ~/sel-smoke/repo switch -q topic`. Click `Topic four`,
    then Shift+click `Topic three`, and right-click it: `Drop 2 commits…` is greyed out with the
@@ -348,7 +348,7 @@ Turn VoiceOver on for this section.
 ## 10. Gates
 
 - [ ] `npm run check` exits 0.
-- [ ] `cargo bench -p memegit-core --bench graph -- --gate` reports every gate `PASS`, the two
+- [ ] `cargo bench -p perseus-core --bench graph -- --gate` reports every gate `PASS`, the two
   `run 50000 to 52000 (slowest call)` and `run 52000 to 50000 (slowest call)` among them.
 - [ ] With the screen unlocked, `scripts/measure-scroll.sh` passes (0 blank rows, at least 95%
   of frames on time, first rows and the 2,000-line diff within their limits). The script opens

@@ -3,7 +3,7 @@
 Every write you start in a repository is one step.
 ⌘Z (Ctrl+Z on Windows and Linux) undoes the newest step that can be undone, after showing you
 what it will do.
-The operation log lists the recent steps and the Git commands memegit ran.
+The operation log lists the recent steps and the Git commands GitPerseus ran.
 
 ## Undo the last step
 
@@ -22,7 +22,7 @@ While another write of the repository runs, ⌘Z opens nothing and a notice says
 "Wait for “<name>” to finish."; the Undo buttons are disabled meanwhile.
 When the undo finishes, you see "Undone: <step>".
 
-If memegit cannot undo the step, the dialog says why and offers only **Close**.
+If GitPerseus cannot undo the step, the dialog says why and offers only **Close**.
 The focus is then on **Close**.
 The sentences are listed below, under each case.
 When a check finds the step cannot be undone, the dialog says "Cannot be undone:" and the reason,
@@ -56,7 +56,7 @@ then the reset.
 Each ⌘Z undoes one of them, the reset first (see
 [Undo a reset](history-actions.md#undo-a-reset)).
 
-memegit keeps only the newest 30 steps of each repository.
+GitPerseus keeps only the newest 30 steps of each repository.
 Steps end when you close the repository's tab.
 With nothing left, the dialog says "Nothing to undo in this repository." or "Nothing to undo in
 this repository: older steps are not kept (only the newest 30)."
@@ -90,7 +90,7 @@ Put those files back as they were, or keep the step as it is.
 
 ### Limits on files
 
-To undo a discard, a hard reset or a conflict resolution, memegit keeps a copy of the files it
+To undo a discard, a hard reset or a conflict resolution, GitPerseus keeps a copy of the files it
 changes.
 It keeps at most 5,000 files and 256 MiB per step.
 A bigger step cannot be undone.
@@ -98,24 +98,24 @@ The question before a discard or a hard reset says so, for example "This cannot 
 changes are too many files to keep a copy (<n> files)."
 The size in these sentences is in MiB rounded up, so a step just over the limit shows "(257 MB)".
 
-If the files grow past that limit after the question promised undo, memegit changes nothing.
+If the files grow past that limit after the question promised undo, GitPerseus changes nothing.
 You see "What undo needs is <n> files, more than the 5000 it keeps a copy of." or "What undo
 needs is larger than it keeps."
 
 ### Git's garbage collection
 
-After some steps, the Git commands memegit runs in that repository do not start Git's automatic
+After some steps, the Git commands GitPerseus runs in that repository do not start Git's automatic
 garbage collection while the step can still be undone.
 These steps are: dropping or popping a stash, deleting a branch, removing a remote, removing a
 worktree, a reset, amending a commit, a rebase and a pull.
-The operation log's line "memegit keeps Git's automatic gc off in this repository while this step
-can be undone" means this: the commands memegit runs leave gc off.
+The operation log's line "GitPerseus keeps Git's automatic gc off in this repository while this step
+can be undone" means this: the commands GitPerseus runs leave gc off.
 
 Some steps save data that gets no such protection: discarding changes, taking one side of a
 conflict or using the merge tool, and the steps that save a copy of the staging area (staging or
 unstaging files or lines, marking resolved, applying a stash).
 Their saved data is kept only as long as Git's own clean-up leaves it.
-A Git command you run yourself, in the terminal panel or outside memegit, or a clean-up Git runs
+A Git command you run yourself, in the terminal panel or outside GitPerseus, or a clean-up Git runs
 on its own schedule, can also remove the data an undo needs.
 The undo then refuses with "Cannot be undone: the data is gone (Git removed it)."
 
@@ -149,7 +149,7 @@ The reasons:
 - "there were uncommitted changes": a stash was applied or popped over uncommitted changes.
 - "the data is gone (Git removed it)": Git removed something the undo needs.
 - "not supported here": for example, the repository uses a sparse checkout or a split index.
-- "memegit could not keep a copy": memegit could not save what the undo needs.
+- "GitPerseus could not keep a copy": GitPerseus could not save what the undo needs.
 - "too many files to keep a copy (<n> files)" or "too large to keep a copy (<n> MB)": see
   [Limits on files](#limits-on-files).
 - "it was done on GitHub": a pull request merged on GitHub.
@@ -162,16 +162,16 @@ Reasons that come from an operation (a merge, rebase, cherry-pick or revert):
   Staging, unstaging and resolving files during the operation can still be undone.
 - "part of the finished <operation>": the operation it belonged to has finished.
 - "the <operation> was not started here": a continue, skip or abort of an operation that was not
-  started in memegit.
+  started in GitPerseus.
 - The row "ended by <step>: cannot be undone": another step, or another program, ended the
   operation this step started.
 
 Reasons that come from remotes:
 
-- "a setting of the remote held a password, so memegit did not keep it".
-- "the remote's name is outside memegit's name rule, so memegit kept nothing to undo it by".
-- "a setting of the remote is not text, so memegit could not keep it as it is".
-- "the earlier upstream was not one memegit can put back".
+- "a setting of the remote held a password, so GitPerseus did not keep it".
+- "the remote's name is outside GitPerseus's name rule, so GitPerseus kept nothing to undo it by".
+- "a setting of the remote is not text, so GitPerseus could not keep it as it is".
+- "the earlier upstream was not one GitPerseus can put back".
 - "it fetched the pull request into a branch of its own; delete that branch if you no longer want
   it".
 
@@ -188,13 +188,13 @@ Finishing is refused while things are not as the undo left them:
   A sentence saying what changed comes before it.
 - "The staging area changed after the undo stopped half-way. Put it back as it was then (unstage
   what you staged since), and press ⌘Z again."
-- "memegit could not look at the files where the undo stopped, so it cannot finish it yet. Press
+- "GitPerseus could not look at the files where the undo stopped, so it cannot finish it yet. Press
   ⌘Z again once they can be read, or drop the step."
-- "memegit could not look at the staging area where the undo stopped, so it cannot finish it yet.
+- "GitPerseus could not look at the staging area where the undo stopped, so it cannot finish it yet.
   Press ⌘Z again once it can be read, or drop the step."
-- "memegit could not look at the files where the undo stopped, so it does not finish it."
+- "GitPerseus could not look at the files where the undo stopped, so it does not finish it."
 
-When memegit cannot check the finish, the dialog offers **Drop step** next to **Close**.
+When GitPerseus cannot check the finish, the dialog offers **Drop step** next to **Close**.
 Dropping a step gives up what it had saved, so it can no longer be undone.
 The question is "Drop the step “<step>”?", the button is **Drop step**, and it can say:
 
@@ -235,9 +235,9 @@ With no Git command run yet, the log says "No Git command has run yet."
 
 - The newest 500 commands.
 - At most 64 KiB of output per command: the start and the end.
-- No secrets: secrets memegit knows of are replaced with "[redacted]", and credentials in
+- No secrets: secrets GitPerseus knows of are replaced with "[redacted]", and credentials in
   addresses are removed.
 - Control and direction characters are shown as their code, such as `[U+202E]`.
 
-The log lasts while memegit runs.
+The log lasts while GitPerseus runs.
 Commands you type in the terminal are not in it.

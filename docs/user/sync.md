@@ -104,7 +104,7 @@ A branch with no commits yet has nothing to push; the app says so at once.
 
 ## Automatic fetch
 
-memegit fetches the repository of the active tab in the background.
+GitPerseus fetches the repository of the active tab in the background.
 
 - Set how often in [Settings](settings.md), section **General**, row **Auto fetch**: `every 60
   seconds` by default.
@@ -227,8 +227,8 @@ The notice goes once the forced push is sent.
   Fetch, then push again and press **Force push…**.
 - `Pushed BRANCH to REMOTE, but could not make it the upstream.`
   The push went through; set the upstream yourself.
-- `memegit could not sign in to GitHub for this run. Connect again, or ask the organisation to
-  allow memegit.`
+- `GitPerseus could not sign in to GitHub for this run. Connect again, or ask the organisation to
+  allow GitPerseus.`
   See [GitHub](github.md).
 - `The remote did not answer within 30 seconds.`
   A background fetch timed out; it is tried again later.

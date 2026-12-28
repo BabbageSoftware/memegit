@@ -274,7 +274,7 @@ Its limits, both ways:
 ### The thread and its stack
 
 `on_own_thread` runs the depth guard, the library and every parse of the sides and the result on
-one scoped thread per file, named `memegit-auto-resolve`, with a `STACK_BYTES` (96 MiB) stack,
+one scoped thread per file, named `perseus-auto-resolve`, with a `STACK_BYTES` (96 MiB) stack,
 inside `catch_unwind`. A panic is `Panicked`; a thread that cannot start is `NoThread`. The
 library starts no thread of its own: the fragments it cuts out and re-parses are parsed on this
 thread too. The run itself calls `resolve_within` through `tokio::task::spawn_blocking`, so the
@@ -298,11 +298,11 @@ bounded. What bounds each one:
 | weave `dataunion.rs` `merge3`, `agrees` | a parsed JSON or TOML value | the parsers' 128 and 80 | — |
 | weave `statement.rs` `statement_merge_inner` | nested statement blocks | its own `MAX_DEPTH` = 3 | — |
 | tree-sitter (C) | — | iterative: its parse and cursor stacks are on the heap; it recurses only over zero-width nodes | — |
-| sem-core's entity walk (`visit_node`), structural hash and the walks memegit uses | — | iterative worklists | — |
+| sem-core's entity walk (`visit_node`), structural hash and the walks GitPerseus uses | — | iterative worklists | — |
 
-Not reachable from what memegit calls (by reading the call paths): sem-core's dataflow lowering
+Not reachable from what GitPerseus calls (by reading the call paths): sem-core's dataflow lowering
 (`dataflow/lower.rs`: `stmt`, `places`, `val`), reached only through `EntityGraph::build`, which
-only `validate_merge` calls, and memegit never calls it; its call graphs (`parser/calls/*`),
+only `validate_merge` calls, and GitPerseus never calls it; its call graphs (`parser/calls/*`),
 `scope_resolve.rs`, `graph.rs` and topology; the OCaml binding walk (OCaml is not compiled in);
 and the `oxc` fast path (not compiled). The recursion scan of both vendored crates
 (`weave-core/src` whole, sem-core's extraction path) found no other cycle.
@@ -365,13 +365,13 @@ before the counter. On a real repository:
 `a_bracket_free_operator_chain_at_the_size_cap_fits_the_stack` (`pure.rs`) runs a chain that only
 one side's function holds, which the element merge does not descend.
 
-Marked `#[ignore]`, run with `cargo test -p memegit-core --lib resolve:: -- --ignored` after any
+Marked `#[ignore]`, run with `cargo test -p perseus-core --lib resolve:: -- --ignored` after any
 change to the vendored crates or to `resolve/` (a few minutes in a debug build):
 `a_bracket_free_chain_is_stopped_by_the_librarys_counter` (the library alone overflows 1 MiB on a
 chain at the size cap, in a child process, and on the production stack its counter leaves the
 file); a hidden `+a` chain of 80,000 levels in every ending the element merge takes and each of its
 string and comment forms; and `!` (`-` in Python) and `+a` at the size cap in every such ending.
-The measurements run only with `MEMEGIT_DEPTH_MEASURE=1`.
+The measurements run only with `PERSEUS_DEPTH_MEASURE=1`.
 
 ### Why `panic = "unwind"` stays
 
@@ -406,7 +406,7 @@ file as `Panicked`.
 
 ## The record of a run
 
-`store.rs` keeps, under the git directory, `memegit/auto-resolve/`:
+`store.rs` keeps, under the git directory, `perseus/auto-resolve/`:
 
 - `<hash of the path>.orig`: the bytes each written file held before (`original_path`). The name
   comes from a hash of the path (Git's blob id of the path's bytes), never from the record.
@@ -448,7 +448,7 @@ When it is forgotten:
   app. With no folder, `tidy` is one look at the disk (`exists`). Until it runs, a record of
   another stop reads as empty (`load`) and is never used.
 
-Folder writes are not watched: the file watcher reports nothing for paths under `memegit/` in
+Folder writes are not watched: the file watcher reports nothing for paths under `perseus/` in
 the git directory (`classify_git` in `watch.rs`).
 
 ## The read
@@ -603,8 +603,8 @@ Both are copied whole under `vendor/` at the versions on crates.io and used thro
 `[patch.crates-io]` in the root `Cargo.toml`. `crates/core/Cargo.toml` asks for `weave-core =
 "=0.7.0"` and for `sem-core = "=0.29.0"` with no default features and `grammar-core` (for the
 parse check and the cache clear). Why vendored: so that four changes can be made
-(`vendor/README.md`). Each is marked in the source with a comment starting `memegit:`
-(`grep -rn "memegit:" vendor/`):
+(`vendor/README.md`). Each is marked in the source with a comment starting `perseus:`
+(`grep -rn "perseus:" vendor/`):
 
 1. **Core grammars only.** `vendor/weave-core/Cargo.toml` asks `sem-core` for `grammar-core`
    (TypeScript, TSX, JavaScript, Python, Go, Rust, Java and the built-in data formats) in place of
@@ -612,17 +612,17 @@ parse check and the cache clear). Why vendored: so that four changes can be made
    memmap2. `vendor/sem-core/Cargo.toml` gets a `[lints.rust]` table allowing `dead_code` and
    `unused_imports`, which that subset would otherwise warn about.
 2. **A fixed parse cache.** `vendor/sem-core/src/parser/cache.rs` `config()` returns a constant:
-   in memory only, capped at 32 MiB (`MEMEGIT_CAPACITY_BYTES`), no disk folder. The published
+   in memory only, capped at 32 MiB (`PERSEUS_CAPACITY_BYTES`), no disk folder. The published
    version read `SEM_PARSE_CACHE*`, `XDG_CACHE_HOME` and `HOME`, and could write to a folder on
    disk.
 3. **No debug environment reads.** `WEAVE_DEBUG_ELEMENTS` in `vendor/weave-core/src/elements.rs`
    and `SEM_FASTPATH` in `vendor/sem-core/src/parser/fast_extractor.rs` are removed.
 4. **No on-disk facts store.** `ciborium` is optional in `vendor/sem-core/Cargo.toml`, behind a
-   `facts-store` feature memegit does not turn on; `parser/facts_store.rs` gets a stand-in whose
+   `facts-store` feature GitPerseus does not turn on; `parser/facts_store.rs` gets a stand-in whose
    loads miss and saves fail. Its crates are Apache-2.0 only.
 
 The copies carry `LICENSE-MIT` and `LICENSE-APACHE`, written in the repository (the published
-packages ship none); memegit uses the crates under MIT. The crates they bring into `Cargo.lock`
+packages ship none); GitPerseus uses the crates under MIT. The crates they bring into `Cargo.lock`
 are listed with their licences in `THIRD-PARTY-NOTICES.md`. Both texts of each copy, and those of
 every crate they bring that ships in the app, are in `src-tauri/resources/THIRD-PARTY-NOTICES.txt`,
 which `bundle.resources` in `tauri.conf.json` puts in the app bundle's `Contents/Resources/`.
@@ -634,7 +634,7 @@ How to update the crates: [../develop/building.md](../develop/building.md#vendor
 
 ## Tests
 
-- **`pure.rs` unit tests** (`cargo test -p memegit-core --lib resolve`): each rule on answers made
+- **`pure.rs` unit tests** (`cargo test -p perseus-core --lib resolve`): each rule on answers made
   by hand, the `KEEPS_BOTH` rules, the advisory's `check`, the kinds, and the stack test.
   `ops.rs` has unit tests for the marker cut, the `check-attr` reading and `same_frame`.
 - **`crates/core/tests/it/auto_resolve.rs`**: the pure function on every fixture case. Each case
@@ -668,7 +668,7 @@ Under `#[cfg(any(test, feature = "test-support"))]`:
 - `pure::hooks`: `library_calls` (how many times this thread called the library), `panic_on`
   (a path whose merge panics), `cache_entries` (the parse cache's size);
 - `ops::hooks`: `set_limits` (other file and time limits for one repository), `set_old_git`
-  (adds `--memegit-test-unknown-option` to `merge-file`, which every Git answers with the usage
+  (adds `--perseus-test-unknown-option` to `merge-file`, which every Git answers with the usage
   exit).
 
 `test-support` is turned on only in `[dev-dependencies]`: by `crates/core` on itself, and by
@@ -685,7 +685,7 @@ registry and the parsers). Each size is then the median of 21 calls after 2 warm
 parse cache emptied before each call, as a run empties it.
 
 ```sh
-cargo bench -p memegit-core --bench auto_resolve -- --gate
+cargo bench -p perseus-core --bench auto_resolve -- --gate
 ```
 
 With `--gate` it exits non-zero unless the 200-line median is under 20 ms and the 3,000-line

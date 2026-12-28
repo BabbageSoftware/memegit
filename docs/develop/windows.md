@@ -2,7 +2,7 @@
 
 Windows support is in progress. From v0.2.0 on, the release workflow
 (`.github/workflows/release.yml`) builds and releases it for Windows; it is not built on this
-project's Mac. This page is for the person who builds memegit on a Windows
+project's Mac. This page is for the person who builds GitPerseus on a Windows
 PC during the port: what to install, the one script to run, and the log file to send back.
 
 The code for Windows is written on a Mac that has no Windows compiler. Each round goes like this:
@@ -37,13 +37,13 @@ needed for anything on this page except the installers above.
 
 ## Getting the code
 
-Clone to a short path, such as `C:\src\memegit`. Cargo's build folders are deep, and Windows
+Clone to a short path, such as `C:\src\perseus`. Cargo's build folders are deep, and Windows
 limits a path to 260 characters unless long paths are on (the script reports
 `LongPathsEnabled` and `core.longpaths`; it changes neither).
 
 ```powershell
-git clone https://github.com/BabbageSoftware/memegit.git C:\src\memegit
-cd C:\src\memegit
+git clone https://github.com/BabbageSoftware/perseus.git C:\src\perseus
+cd C:\src\perseus
 ```
 
 ### Line endings
@@ -94,17 +94,17 @@ The steps, in order. Each runs even when an earlier one failed. A step that cann
 | --- | --- |
 | `prerequisites` | Reports Windows and the processor, Git, rustup, rustc, cargo, the Rust host and targets, clippy and rustfmt, the MSVC linker (through `vswhere`), the Windows SDK, Node and npm against the range above, the WebView2 Runtime, free disk space, long paths, `core.autocrlf` and the line endings of four files, `src-tauri\icons\icon.ico`, and NSIS. Never fails the run on its own. |
 | `npm-ci` | `npm ci` |
-| `check-askpass` | `cargo check --locked --keep-going -p memegit-askpass` |
-| `check-core` | `cargo check --locked --keep-going -p memegit-core` |
-| `check-app` | `cargo check --locked --keep-going -p memegit` |
+| `check-askpass` | `cargo check --locked --keep-going -p perseus-askpass` |
+| `check-core` | `cargo check --locked --keep-going -p perseus-core` |
+| `check-app` | `cargo check --locked --keep-going -p perseus` |
 | `check-all-targets` | `cargo check --locked --keep-going --workspace --all-targets` (the tests compile) |
 | `clippy` | `cargo clippy --locked --keep-going --workspace --all-targets -- -D warnings` |
 | `tsc` | `node node_modules\typescript\bin\tsc --noEmit` |
 | `vitest` | `node node_modules\vitest\vitest.mjs run` |
 | `vite-build` | `node node_modules\vite\bin\vite.js build` |
-| `test-core` | `cargo test --locked --workspace --exclude memegit --no-fail-fast` |
-| `test-app` | `cargo test --locked -p memegit --no-fail-fast` |
-| `build-app` | `cargo build --locked -p memegit` |
+| `test-core` | `cargo test --locked --workspace --exclude perseus --no-fail-fast` |
+| `test-app` | `cargo test --locked -p perseus --no-fail-fast` |
+| `build-app` | `cargo build --locked -p perseus` |
 | `bundle` | `node node_modules\@tauri-apps\cli\tauri.js build` (with `-Bundle` only) |
 
 The tests are split in two so that the core's tests still run when the app crate does not build.
@@ -156,7 +156,7 @@ npm run tauri dev
 `npm run tauri build` (or the script's `-Bundle`) builds the installer, an `.exe` under
 `target\release\bundle\nsis\`.
 
-The `target\debug\memegit.exe` that `build-app` writes is a development build: it loads its
+The `target\debug\perseus.exe` that `build-app` writes is a development build: it loads its
 interface from `http://localhost:5173`, so started on its own it shows an error page. To run the
 app, use `npm run tauri dev`, or install it with the installer from `-Bundle`.
 
@@ -182,8 +182,8 @@ The Windows bundle settings are in `src-tauri/tauri.windows.conf.json`, which Ta
 | `bundle.windows.webviewInstallMode` | `downloadBootstrapper`, `silent` | Where the WebView2 Runtime is missing, the installer downloads Microsoft's bootstrapper and runs it. Where it is present, nothing is downloaded. |
 | `bundle.icon` | `icons/icon.ico`, `icons/icon.png` | The `.ico` is the executable's and the installer's icon; `tauri-build` needs it for the Windows executable's resources. It was converted from `icon.png` by the Tauri CLI (`tauri icon`) and holds 16, 24, 32, 48, 64 and 256 pixel images. |
 
-The shared file keeps the identifier `com.memegit.app`, the helper `memegit-askpass` in
-`externalBin` (Tauri installs it beside `memegit.exe`, where the app looks for it), and the two files in
+The shared file keeps the identifier `com.gitperseus.app`, the helper `perseus-askpass` in
+`externalBin` (Tauri installs it beside `perseus.exe`, where the app looks for it), and the two files in
 `resources`: `THIRD-PARTY-NOTICES.txt` and `LICENSE`. On MSVC the app's build script builds the
 helper with the C runtime linked statically, as `tauri-build` does for the app, so neither needs
 the Visual C++ Redistributable.
@@ -206,14 +206,14 @@ Two things keep it from happening again. The operations' futures are boxed, and 
 `src-tauri/build.rs` links the app's binary with an 8 MiB stack reserve when the target is
 Windows: `/STACK:8388608` for MSVC, `-Wl,--stack,8388608` for the GNU toolchain. It decides
 from `CARGO_CFG_TARGET_OS` and `CARGO_CFG_TARGET_ENV`, because the build script runs on the
-host. The argument is passed with `cargo:rustc-link-arg-bins`, so it applies to `memegit.exe`
-only: not to the library or its test programs, and not to `memegit-askpass`, which is another
+host. The argument is passed with `cargo:rustc-link-arg-bins`, so it applies to `perseus.exe`
+only: not to the library or its test programs, and not to `perseus-askpass`, which is another
 package. Threads the app starts through Rust (`std::thread`, tokio) ask for their own size
 (2 MiB) and keep it. Threads that native code creates with the default size (the thread pool,
 COM, loader threads) also get 8 MiB of reserved address space; only what they use is committed,
 so on x64 that costs nothing that matters. On macOS nothing changes.
 
-`node scripts/check-windows-exe.mjs <path to memegit.exe>` checks a built exe without running
+`node scripts/check-windows-exe.mjs <path to perseus.exe>` checks a built exe without running
 it. It fails unless the stack reserve is at least 8 MiB. It also finds the stack probe
 (`__chkstk`) by its code bytes, lists the five largest frames the code asks it for, and fails
 when one is over 256 KiB. When it cannot find the probe in a 64-bit x64 exe it fails too: the
@@ -225,9 +225,9 @@ release workflow runs it on the release build (see `docs/develop/releasing.md`).
 
 ## When the app quits
 
-When memegit quits without being asked to, read the end of `crash.log` in the app's local data
-folder: `%LOCALAPPDATA%\com.memegit.app\crash.log` on Windows, `~/Library/Application
-Support/com.memegit.app/crash.log` on macOS. Each record starts with its UTC time and its kind:
+When GitPerseus quits without being asked to, read the end of `crash.log` in the app's local data
+folder: `%LOCALAPPDATA%\com.gitperseus.app\crash.log` on Windows, `~/Library/Application
+Support/com.gitperseus.app/crash.log` on macOS. Each record starts with its UTC time and its kind:
 
 | Kind | What it means |
 | --- | --- |
@@ -247,7 +247,7 @@ How to read the tail of a run (from its `start` line on):
   ended from outside (Task Manager, an installer, a job that ended it) or by an abort that skips
   every handler (a fail-fast, an allocation failure).
 
-The module base turns an address into an offset in `memegit.exe` (address minus base), which
+The module base turns an address into an offset in `perseus.exe` (address minus base), which
 names a function only with that build's symbol file; release builds do not keep one yet.
 
 A `native crash` line, on one line:
@@ -269,7 +269,7 @@ Up to `thread N` it is what 0.2.2 wrote. Then:
 - `returns`: up to 16 return-address candidates, as offsets from the module base, nearest the
   stack pointer first. They are words read from the stack between `sp` and the stack's highest
   address (at most 64 KiB of it, never outside the thread's own stack) whose value falls inside
-  `memegit.exe`. Most are return addresses, so they name the calls that led to the fault; a stale
+  `perseus.exe`. Most are return addresses, so they name the calls that led to the fault; a stale
   one or a pointer to the program's data can be among them. `returns none`: none was found;
   `returns not read`: the stack pointer, the bounds or the program's size were not known, or no
   part of the stack above `sp` was readable. Before reading, the filter asks Windows
@@ -289,7 +289,7 @@ has its own. A measurement run (`--measure`) writes no marker and no `start` or 
 adds a few short lines; over 256 KB at start the log becomes `crash.prev.log`.
 
 What the file holds: no environment, command line or file content. A panic's message is put on
-one line and capped, and passwords and tokens memegit knows, and credentials in URLs, are removed
+one line and capped, and passwords and tokens GitPerseus knows, and credentials in URLs, are removed
 from it; it can still show a repository path or your user name. The file never leaves the
 machine: nothing sends it anywhere, so attach it to a report yourself.
 
