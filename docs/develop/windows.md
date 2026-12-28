@@ -191,6 +191,30 @@ the Visual C++ Redistributable.
 The installer is not signed. Windows SmartScreen shows "Windows protected your PC" when it is
 started; choose "More info", then "Run anyway".
 
+## The main thread's stack
+
+The linker gives a Windows program's main thread 1 MiB of stack unless told otherwise; macOS
+gives 8 MiB. Tauri runs a command's invoke handler, which builds the command's future, on the
+thread that delivered the call, which on Windows is the main thread. In 0.2.2 some of those
+futures took frames of up to 1.4 MiB, and the app quit with a stack overflow (`code
+0xC00000FD` in the stack probe).
+
+Two things keep it from happening again. The operations' futures are boxed, and clippy's
+`large_futures` keeps them small (see `docs/architecture/writes.md`). And
+`src-tauri/build.rs` links the app's binary with an 8 MiB stack reserve when the target is
+Windows: `/STACK:8388608` for MSVC, `-Wl,--stack,8388608` for the GNU toolchain. It decides
+from `CARGO_CFG_TARGET_OS` and `CARGO_CFG_TARGET_ENV`, because the build script runs on the
+host. The argument is passed with `cargo:rustc-link-arg-bins`, so it applies to `memegit.exe`
+only: not to the library or its test programs, and not to `memegit-askpass`, which is another
+package. Threads the app starts itself keep Rust's own size. On macOS nothing changes.
+
+`node scripts/check-windows-exe.mjs <path to memegit.exe>` checks a built exe without running
+it. It fails unless the stack reserve is at least 8 MiB. It also finds the stack probe
+(`__chkstk`) by its code bytes, lists the five largest frames the code asks it for, and fails
+when one is over 256 KiB. When it cannot find the probe it prints a notice and checks the
+reserve alone. `scripts/windows/check.ps1 -Bundle` runs it after the bundle step, and the
+release workflow runs it on the release build (see `docs/develop/releasing.md`).
+
 ## When the app quits
 
 When memegit quits without being asked to, read the end of `crash.log` in the app's local data

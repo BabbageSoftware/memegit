@@ -7,7 +7,37 @@ use std::process::Command;
 
 fn main() {
     build_askpass();
+    main_thread_stack();
     tauri_build::build()
+}
+
+/// The stack the app's main thread is given on Windows: 8 MiB, what macOS gives it. The
+/// linker's default there is 1 MiB, and Tauri runs a command's invoke handler, which
+/// builds the command's future, on the thread that delivered the call: the main thread.
+const MAIN_THREAD_STACK: u32 = 8 * 1024 * 1024;
+
+/// Windows targets: links the app's binary (`memegit`, this package's only `[[bin]]`) with
+/// a [`MAIN_THREAD_STACK`] stack reserve. `-bins` keeps it off the library, its tests and
+/// the askpass helper (another package, built by [`build_askpass`]); threads the app starts
+/// itself keep Rust's own size. Decided from the target cargo names, since this script
+/// runs on the host. Nothing for any other target.
+fn main_thread_stack() {
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if let Some(arg) = stack_link_arg(&os, &target_env) {
+        println!("cargo:rustc-link-arg-bins={arg}");
+    }
+}
+
+/// The linker argument that sets the main thread's stack reserve for target `os` with
+/// toolchain `target_env`: MSVC's `link.exe` and GNU `ld` spell it differently. `None`
+/// off Windows, and for a Windows toolchain neither of them (whose linker is unknown here).
+fn stack_link_arg(os: &str, target_env: &str) -> Option<String> {
+    match (os, target_env) {
+        ("windows", "msvc") => Some(format!("/STACK:{MAIN_THREAD_STACK}")),
+        ("windows", "gnu") => Some(format!("-Wl,--stack,{MAIN_THREAD_STACK}")),
+        _ => None,
+    }
 }
 
 /// Runs `cargo build --release -p memegit-askpass` for the target being built, in a

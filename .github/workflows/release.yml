@@ -79,6 +79,16 @@ jobs:
           prerelease: false
           includeUpdaterJson: true
           args: --config src-tauri/tauri.release.conf.json
+      # Windows: the app tauri-action just built must give its main thread the 8 MiB stack
+      # src-tauri/build.rs links it with, and no function in it may ask for a stack frame over
+      # 256 KiB (0.2.2 overflowed its 1 MiB main thread with frames of 1.4 MiB). tauri-action
+      # builds and uploads to the draft in one step, so the draft holds the installer by now: a
+      # failure here fails this job, and `publish`, which needs every build, then never makes
+      # the draft public. See docs/develop/releasing.md.
+      - name: Check the Windows exe's stack
+        if: matrix.name == 'windows'
+        shell: bash
+        run: node scripts/check-windows-exe.mjs target/release/memegit.exe
       # A signed statement, kept by GitHub, that this workflow at this commit built these
       # files: `gh attestation verify <file> -R BabbageSoftware/memegit` checks a download
       # against it. A failed attestation fails the job, so the release is never published

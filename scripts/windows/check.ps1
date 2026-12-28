@@ -30,6 +30,7 @@
       test-app           cargo test --locked -p memegit --no-fail-fast
       build-app          cargo build --locked -p memegit
       bundle             node node_modules\@tauri-apps\cli\tauri.js build (only with -Bundle)
+                         then node scripts\check-windows-exe.mjs on the built memegit.exe
 
     The three last cargo steps print compiler messages in the short form: the check steps
     before them have already printed any error in full. The interface tools run through node
@@ -62,7 +63,9 @@
     Leave out test-core and test-app.
 
 .PARAMETER Bundle
-    Also run tauri build, which builds the NSIS installer, and print the installer's path.
+    Also run tauri build, which builds the NSIS installer, print the installer's path, and
+    check the built memegit.exe's stack (scripts\check-windows-exe.mjs): a failure fails the
+    bundle step.
 
 .PARAMETER Only
     Run the prerequisites and this one step.
@@ -746,6 +749,19 @@ function Invoke-Step {
             $code = 1
         } else {
             Write-Both ('    installer: ' + $installer.FullName)
+            # The app's binary beside bundle\: its stack reserve and largest frames, as the
+            # release workflow checks them (scripts\check-windows-exe.mjs).
+            $exe = Join-Path (Split-Path -Parent (Split-Path -Parent $nsisDir)) 'memegit.exe'
+            $checker = Join-Path $Root 'scripts\check-windows-exe.mjs'
+            Write-Log ('bundle: node scripts\check-windows-exe.mjs ' + $exe)
+            $exeCode = Invoke-Logged -Exe 'node' -Arguments @($checker, $exe)
+            if ($exeCode -eq 0) {
+                Write-Both '    exe check: passed (stack reserve and frames; details in the log)'
+            } else {
+                Write-Both ('    exe check: FAILED (exit {0}; details in the log)' -f $exeCode)
+                $result = 'FAIL (check-windows-exe.mjs, exit ' + $exeCode + ')'
+                $code = 1
+            }
         }
     }
     Write-Log ('<== {0} ({1}): {2} in {3:N1}s' -f $name, (Get-Date -Format 'HH:mm:ss'), $result, $seconds)
