@@ -18,15 +18,16 @@
 //!    applied first, as Git applies them. A remote with more than one `url` is not
 //!    eligible.
 //! 3. The repository's own configuration (its local and per-worktree files and every file
-//!    they include) sets no key under `http.`, `url.`, `credential.`, `include.`,
-//!    `includeIf.`, `protocol.`, `bundle.`, `maintenance.`, `trace2.`; none of
-//!    `core.askPass`, `core.gitProxy`, `core.sshCommand`, `core.alternateRefsCommand`,
-//!    `core.fsmonitor`, `extensions.partialClone`, `fetch.bundleURI`,
-//!    `transfer.bundleURI`, `gc.recentObjectsHook`; and, for any remote, none of
-//!    `remote.<name>.promisor`, `.partialCloneFilter`, `.vcs`, `.proxy`, `.uploadpack`,
-//!    `.receivepack`. (`core.hooksPath` is allowed: a fetch and a clone run no hook, and a
-//!    push follows it to the hooks folder, below.) A clone has no such file. The person's
-//!    global and system settings are honoured.
+//!    they include) sets none of the few settings the run's own settings cannot take back:
+//!    certificates trusted beyond the system's (`http.sslCAInfo`, `http.sslCAPath`,
+//!    generally or for any address), a partial clone (`extensions.partialClone`,
+//!    `remote.<name>.promisor`, `.partialCloneFilter`), a remote helper
+//!    (`remote.<name>.vcs`) or bundle URIs (any key under `bundle.`, `fetch.bundleURI`,
+//!    `transfer.bundleURI`). Everything else in it is allowed, because
+//!    [`sign_in_settings`] go last on the command line and win: its credential helpers,
+//!    proxies, extra headers, `url.` rewrites (applied before condition 2), filesystem
+//!    monitor, includes and the rest. A clone has no such file. The person's global and
+//!    system settings are honoured.
 //!
 //! The run must also be started by a Git that honours `http.proactiveAuth` (2.46 or newer,
 //! [`MIN_SIGN_IN_GIT`]), as read by `git version` when the app found Git; with an older
@@ -139,45 +140,32 @@ pub const SIGN_IN_ENV_REMOVE: [&str; 5] = [
     "GIT_CONFIG_VALUE_*",
 ];
 
-/// The keys the one configuration read asks for: condition 3's families and the remote
-/// addresses. Git lowercases section and key names (never a subsection) before matching.
-const CONFIG_KEYS: &str = r"^(http\.|url\.|credential\.|include\.|includeif\.|protocol\.|bundle\.|maintenance\.|trace2\.|core\.(askpass|gitproxy|sshcommand|alternaterefscommand|fsmonitor)$|extensions\.partialclone$|(fetch|transfer)\.bundleuri$|gc\.recentobjectshook$|remote\..*\.(url|pushurl|promisor|partialclonefilter|vcs|proxy|uploadpack|receivepack)$)";
+/// The keys the one configuration read asks for: the rewrites and remote addresses
+/// (condition 2) and condition 3's keys. Git lowercases section and key names (never a
+/// subsection) before matching.
+const CONFIG_KEYS: &str = r"^(url\.|bundle\.|http\..*sslca(info|path)$|extensions\.partialclone$|(fetch|transfer)\.bundleuri$|remote\..*\.(url|pushurl|promisor|partialclonefilter|vcs)$)";
 
-/// Condition 3's key families, as prefixes of a lowercased key.
-const BLOCKING_PREFIXES: [&str; 9] = [
-    "http.",
-    "url.",
-    "credential.",
-    "include.",
-    "includeif.",
-    "protocol.",
-    "bundle.",
-    "maintenance.",
-    "trace2.",
-];
+/// Condition 3's `http.` variables, generally or for any address (`http.<url>.<variable>`),
+/// lowercased: certificates trusted beyond the system's, which would let whoever holds them
+/// read the request, token and all. No setting on the command line can take them back.
+const BLOCKING_HTTP_VARIABLES: [&str; 2] = ["sslcainfo", "sslcapath"];
 
-/// Condition 3's single keys, lowercased.
-const BLOCKING_KEYS: [&str; 9] = [
-    "core.askpass",
-    "core.gitproxy",
-    "core.sshcommand",
-    "core.alternaterefscommand",
-    "core.fsmonitor",
+/// Condition 3's key families, as prefixes of a lowercased key: bundle URIs, which fetch
+/// from other servers, whose questions the run's one answer cannot meet.
+const BLOCKING_PREFIXES: [&str; 1] = ["bundle."];
+
+/// Condition 3's single keys, lowercased: a partial clone (whose missing objects a second
+/// fetch brings, asking a second question the sign-in refuses) and bundle URIs.
+const BLOCKING_KEYS: [&str; 3] = [
     "extensions.partialclone",
     "fetch.bundleuri",
     "transfer.bundleuri",
-    "gc.recentobjectshook",
 ];
 
-/// Condition 3's variables of a remote (`remote.<any name>.<variable>`), lowercased.
-const BLOCKING_REMOTE_VARIABLES: [&str; 6] = [
-    "promisor",
-    "partialclonefilter",
-    "vcs",
-    "proxy",
-    "uploadpack",
-    "receivepack",
-];
+/// Condition 3's variables of a remote (`remote.<any name>.<variable>`), lowercased: a
+/// partial clone's, and `vcs`, which hands the address to a remote helper instead of Git's
+/// own transport.
+const BLOCKING_REMOTE_VARIABLES: [&str; 3] = ["promisor", "partialclonefilter", "vcs"];
 
 /// The oldest Git that honours `http.proactiveAuth` (added in Git 2.46.0), so the run's one
 /// answer is spent before its first request; an older Git's runs are plain.
@@ -377,12 +365,16 @@ fn sign_in_plan(run: NetRun, addresses: &[String]) -> std::result::Result<NetPla
 /// The settings every eligible run gets, in this order: the list of credential helpers
 /// emptied (none is asked, none is told the token), the path left out of the credential
 /// (generally and for `https://github.com`), the username `x-access-token` for
-/// `https://github.com`; then, generally and for each of `addresses` exactly, certificate
-/// checks on, credentials sent before the first request (`proactiveAuth=basic`, so the
-/// run's one answer is spent first) and no empty credentials (`emptyAuth=false`, which
-/// would turn `proactiveAuth` off). An address-specific setting of the person's would
-/// otherwise beat a general one: Git takes the most specific address match, and the last
-/// of equals.
+/// `https://github.com`, no filesystem monitor (it would start a program inside the run);
+/// then, generally and for each of `addresses` exactly, certificate checks on, credentials
+/// sent before the first request (`proactiveAuth=basic`, so the run's one answer is spent
+/// first), no empty credentials (`emptyAuth=false`, which would turn `proactiveAuth` off)
+/// and the list of extra headers emptied (a CI checkout leaves an `Authorization` header in
+/// the repository's file, which would be sent beside the token's). An address-specific
+/// setting, of the person's or of the repository's own file, would otherwise beat a general
+/// one: Git takes the most specific address match, and the last of equals, and these come
+/// last. So the repository's own `credential.`, `http.` (but its certificates), `url.`,
+/// `core.fsmonitor` and the rest cannot change how the token is sent.
 pub fn sign_in_settings(addresses: &[String]) -> Vec<(String, String)> {
     let mut config: Vec<(String, String)> = vec![
         ("credential.helper".into(), String::new()),
@@ -395,6 +387,7 @@ pub fn sign_in_settings(addresses: &[String]) -> Vec<(String, String)> {
             "credential.https://github.com.username".into(),
             USERNAME.into(),
         ),
+        ("core.fsmonitor".into(), "false".into()),
     ];
     let generic = std::iter::once(String::new());
     let exact = addresses.iter().map(|a| format!("{a}."));
@@ -410,10 +403,12 @@ pub fn sign_in_settings(addresses: &[String]) -> Vec<(String, String)> {
 }
 
 /// The `http.` settings an eligible run gets generally and for each of its addresses.
-const HTTP_SETTINGS: [(&str, &str); 3] = [
+const HTTP_SETTINGS: [(&str, &str); 4] = [
     ("sslVerify", "true"),
     ("proactiveAuth", "basic"),
     ("emptyAuth", "false"),
+    // An empty value empties the list (Git's documented reset).
+    ("extraHeader", ""),
 ];
 
 /// Whether `address` is exactly `https://github.com/OWNER/REPO` with an optional `.git`:
@@ -454,6 +449,14 @@ impl Entry {
         }
         let key = self.key.as_str();
         if BLOCKING_PREFIXES.iter().any(|p| key.starts_with(p)) || BLOCKING_KEYS.contains(&key) {
+            return true;
+        }
+        // `http.<variable>` or `http.<url>.<variable>` (a URL holds dots).
+        if key
+            .strip_prefix("http.")
+            .map(|rest| rest.rsplit_once('.').map_or(rest, |(_, variable)| variable))
+            .is_some_and(|variable| BLOCKING_HTTP_VARIABLES.contains(&variable))
+        {
             return true;
         }
         // `remote.<name>.<variable>`, of any remote (a name may hold dots).

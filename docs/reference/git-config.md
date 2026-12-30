@@ -83,22 +83,22 @@ for a clone), with the environment the run gets less `SIGN_IN_ENV_REMOVE`. It ru
 Git is 2.46.0 or newer (`MIN_SIGN_IN_GIT`) and the runner has a prompt hub; otherwise the run
 is plain, without the sign-in. It asks for:
 
-- every key under `http.`, `url.`, `credential.`, `include.`, `includeIf.`, `protocol.`,
-  `bundle.`, `maintenance.`, `trace2.`;
-- `core.askPass`, `core.gitProxy`, `core.sshCommand`, `core.alternateRefsCommand`,
-  `core.fsmonitor`, `extensions.partialClone`, `fetch.bundleURI`, `transfer.bundleURI`,
-  `gc.recentObjectsHook`;
-- for any remote, `remote.<n>.url`, `.pushurl`, `.promisor`, `.partialCloneFilter`, `.vcs`,
-  `.proxy`, `.uploadpack`, `.receivepack`.
+- every key under `url.` and `bundle.`;
+- `http.sslCAInfo` and `http.sslCAPath`, generally or for any address
+  (`http.<url>.sslCAInfo`);
+- `extensions.partialClone`, `fetch.bundleURI`, `transfer.bundleURI`;
+- for any remote, `remote.<n>.url`, `.pushurl`, `.promisor`, `.partialCloneFilter`, `.vcs`.
 
 How the answer is used:
 
-- A key of these families, other than `remote.<n>.url` and `remote.<n>.pushurl`, set in the
-  repository's own files (scope `local` or `worktree`) keeps the sign-in out of the run. That
-  includes the `url.<base>.insteadOf` and `pushInsteadOf` rewrites. A foreground run sends
-  `GithubSignInBlocked` ([events.md](events.md#github-sign-in-notices)). Only the key's
-  presence and scope count. The global and system files are honoured, and their rewrites are
-  applied to the run's addresses.
+- A key of these, other than `remote.<n>.url`, `remote.<n>.pushurl` and the `url.` rewrites,
+  set in the repository's own files (scope `local` or `worktree`, included files among them)
+  keeps the sign-in out of the run: these are the settings the sign-in's own command-line
+  settings cannot take back. A foreground run sends `GithubSignInBlocked`
+  ([events.md](events.md#github-sign-in-notices)). Only the key's presence and scope count. The
+  global and system files are honoured. Any other setting in the repository's own files
+  (credential helpers, proxies, extra headers, `core.fsmonitor`, maintenance, includes, …) does
+  not block: the sign-in's settings go last and win.
 - `remote.<n>.url` (exactly one), `remote.<n>.pushurl` and the `url.<base>.insteadOf` and
   `pushInsteadOf` rewrites give the run's addresses. Each must be exactly
   `https://github.com/OWNER/REPO`, with an optional `.git`, accepted by the GitHub address

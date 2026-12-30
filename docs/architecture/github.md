@@ -353,9 +353,18 @@ the repository's settings (3), then for a push the hooks (5).
    Git's own rewrites (`url.<base>.insteadOf`, and `pushInsteadOf` for a push without a
    `pushurl`) are applied first, as Git applies them. A push goes by every `pushurl`. A remote
    with more than one `url` is never eligible.
-3. The repository's own configuration (local, per-worktree and included files) sets no key in
-   the families the module comment lists (`http.`, `url.`, `credential.`, `include.`, …). The
-   person's global and system settings are honoured.
+3. The repository's own configuration (local, per-worktree and included files) sets none of
+   the settings the sign-in's own settings cannot take back: certificates trusted beyond the
+   system's (`http.sslCAInfo`, `http.sslCAPath`, which would let whoever holds them read the
+   request, token and all), a partial clone (`extensions.partialClone`,
+   `remote.<n>.promisor`, `.partialCloneFilter`: its missing objects come in a second fetch,
+   whose question the one answer cannot meet), a remote helper (`remote.<n>.vcs`) or bundle
+   URIs (`bundle.*`, `fetch.bundleURI`, `transfer.bundleURI`). Everything else in it (credential
+   helpers, proxies, extra headers, `url.` rewrites, `core.fsmonitor`, maintenance, includes) is
+   allowed: the settings below go last on the command line and win, and a rewrite only changes
+   the addresses condition 2 checks. That repository files are written by tools, not cloned,
+   is why: a CI checkout's extra header or a filesystem monitor kept the sign-in out of
+   ordinary repositories. The person's global and system settings are honoured.
 4. Git is 2.46 or newer (`MIN_SIGN_IN_GIT`), so it honours `http.proactiveAuth`.
 5. For a push, the hooks folder Git uses holds no `pre-push` or `reference-transaction` entry.
 
@@ -364,8 +373,11 @@ will be. Any doubt (the read fails) gives a plain plan.
 
 An eligible run gets, last on its command line (`sign_in_settings`): `credential.helper=` (no helper
 is asked or told the token), `credential.useHttpPath=false`, the username `x-access-token` for
-`https://github.com`, and generally and for each address `http.sslVerify= true`,
-`http.proactiveAuth=basic`, `http.emptyAuth=false`. A fetch also runs no hooks
+`https://github.com`, `core.fsmonitor=false` (no monitor program inside the run), and generally
+and for each address `http.sslVerify= true`, `http.proactiveAuth=basic`, `http.emptyAuth=false`
+and `http.extraHeader=` (the list of extra headers emptied, so no header of the repository's is
+sent beside the token's). Git takes the most specific address match and the last of equals, so
+these beat the same settings in any file, the repository's own included. A fetch also runs no hooks
 (`core.hooksPath=/dev/null`), no maintenance (`maintenance.auto=false`, `gc.auto=0`) and no
 submodule fetch (`--no-recurse-submodules`). A push gets `push.recurseSubmodules=no`. A clone gets
 the same hooks and maintenance settings and runs with `--no-checkout --no-recurse-submodules`, then

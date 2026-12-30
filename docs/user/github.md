@@ -137,6 +137,12 @@ The Publish and New repository forms check the fields as you type:
   It is shown once per repository while the app runs.
 - `This repository's own Git settings change how it connects. memegit will not use your GitHub
   sign-in here.`
+  Only a few settings in the repository's own `.git/config` cause this: certificates it trusts
+  beyond your system's (`http.sslCAInfo`, `http.sslCAPath`), a partial clone, a `remote.<name>.vcs`
+  helper, or bundle URIs. Everything else that tools leave there (credential helpers, proxies, an
+  extra header from a CI checkout, `core.fsmonitor`, maintenance settings) does not: memegit's
+  sign-in settings override them for its own runs. The run still goes ahead, with your own
+  credential helpers.
 - `This repository runs its own program when you push. memegit will not use your GitHub sign-in
   for pushes here.`
 
