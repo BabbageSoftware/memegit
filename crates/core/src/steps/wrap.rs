@@ -154,7 +154,22 @@ impl RepoWriter {
 
     /// [`RepoWriter::step`] in `turn`, a turn already taken: for a write that decides from
     /// a look inside the turn whether there is a step at all.
+    ///
+    /// The step's state lives on the heap. Inline, it made every write command's future
+    /// tens of KB, and a release build copies a command's future several times on the
+    /// stack of the thread that spawns it: the main thread, whose stack on Windows is 1 MB.
+    /// Switching branches overflowed it (`0xC00000FD`) before the command ran.
     pub(crate) async fn run_step<T>(
+        &self,
+        spec: StepSpec,
+        turn: WriteTurn<'_>,
+        body: impl AsyncFnOnce(&WriteTurn<'_>) -> Result<T>,
+    ) -> Result<T> {
+        Box::pin(self.run_step_inline(spec, turn, body)).await
+    }
+
+    /// [`RepoWriter::run_step`]'s body, kept off the caller's future.
+    async fn run_step_inline<T>(
         &self,
         mut spec: StepSpec,
         turn: WriteTurn<'_>,

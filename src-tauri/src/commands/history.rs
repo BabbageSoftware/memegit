@@ -445,7 +445,9 @@ pub async fn conflict_auto_resolve(
 ) -> Result<AutoResolveRun, CoreError> {
     let writer = state.writer(id)?;
     let result = state
-        .run_as_op(op_id.as_deref(), writer.auto_resolve(paths))
+        // Boxed: inline, its tens of KB would sit in the command's future, which a release
+        // build copies on the main thread's stack (see `RepoWriter::run_step`).
+        .run_as_op(op_id.as_deref(), Box::pin(writer.auto_resolve(paths)))
         .await;
     repo_changed(&app, id, vec![ChangeScope::Worktree]);
     result
