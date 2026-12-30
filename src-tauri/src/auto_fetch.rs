@@ -10,8 +10,9 @@
 //!   launch never waits for a fetch. Paused while the window is hidden; when it is shown
 //!   again and a fetch is overdue, one runs at once.
 //! - A fetch still running when its tab stops being the active tab, or when the window is
-//!   hidden, is stopped; that is no failure. The core stops one that runs past its limit
-//!   ([`memegit_core::write::background_fetch::LIMIT`]), which is a failure.
+//!   hidden, is stopped; that is no failure. The core stops one that prints nothing for
+//!   [`memegit_core::write::background_fetch::SILENCE_LIMIT`] or runs past
+//!   [`memegit_core::write::background_fetch::LIMIT`], which is a failure.
 //! - A fetch by hand (Fetch, Fetch all, Pull, Push) restarts the interval
 //!   ([`AutoFetch::by_hand`]); one that succeeded (a push that reached the remote too)
 //!   ends a failure streak. So does every background fetch, whatever its end; one

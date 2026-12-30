@@ -449,8 +449,9 @@ async fn nothing_new_starts_three_git_processes() {
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_remote_that_never_answers_is_a_failure_after_30_seconds() {
-    use memegit_core::write::background_fetch::LIMIT;
-    assert_eq!(LIMIT, Duration::from_secs(30));
+    use memegit_core::write::background_fetch::{LIMIT, SILENCE_LIMIT};
+    assert_eq!(SILENCE_LIMIT, Duration::from_secs(30));
+    assert_eq!(LIMIT, Duration::from_secs(300));
     let remote = remote_with_commit();
     let local = TestRepo::clone_from(&remote);
     let port = silent_http_server();
@@ -466,7 +467,9 @@ async fn a_remote_that_never_answers_is_a_failure_after_30_seconds() {
     else {
         panic!("expected a failure");
     };
-    assert!(started.elapsed() >= LIMIT);
+    // Stopped by its silence, long before the overall limit.
+    assert!(started.elapsed() >= SILENCE_LIMIT);
+    assert!(started.elapsed() < LIMIT);
     // Git printed nothing: the words say why it stopped.
     assert_eq!(
         err.detail.as_deref(),

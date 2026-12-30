@@ -179,7 +179,8 @@ fn route_of(gix: &gix::Repository) -> StatusRoute {
 /// memegit was started with.
 ///
 /// The child never writes the index (`GIT_OPTIONAL_LOCKS=0`), so it neither waits for nor
-/// blocks a write in progress, and it is stopped after ten seconds.
+/// blocks a write in progress, and it is stopped after ten seconds (tried once more before
+/// the read fails).
 pub fn status_with_git(repo: &Repo, git: &GitLocation) -> Result<Status> {
     run_git_status(repo, git, None)
 }
@@ -197,11 +198,45 @@ pub fn status_with_git_env(
     run_git_status(repo, git, Some(env))
 }
 
-/// [`status_with_git`], with the child's environment replaced by `env` when given.
+/// [`status_with_git`], with the child's environment replaced by `env` when given. A run
+/// stopped at [`GIT_STATUS_TIMEOUT`] is tried once more before the read fails: a machine
+/// that stalls for a moment (a slow start of `git`, a busy disk) should not fail the read,
+/// while one where `git status` truly hangs still fails, after twice the time.
 fn run_git_status(
     repo: &Repo,
     git: &GitLocation,
     env: Option<&HashMap<String, String>>,
+) -> Result<Status> {
+    retried_once(|| run_git_status_once(repo, git, env, GIT_STATUS_TIMEOUT))
+}
+
+/// `run`'s answer, run again once when it ran past its time ([`is_timeout`]).
+fn retried_once(mut run: impl FnMut() -> Result<Status>) -> Result<Status> {
+    match run() {
+        Err(e) if is_timeout(&e) => run(),
+        answer => answer,
+    }
+}
+
+/// The sentence a `git status` stopped at `timeout` fails with.
+fn timeout_message(timeout: Duration) -> String {
+    format!(
+        "git status did not finish within {} seconds.",
+        timeout.as_secs()
+    )
+}
+
+/// Whether `err` is a `git status` stopped at [`GIT_STATUS_TIMEOUT`].
+fn is_timeout(err: &CoreError) -> bool {
+    err.kind == ErrorKind::GitFailed && err.message == timeout_message(GIT_STATUS_TIMEOUT)
+}
+
+/// One run of `git status` for [`run_git_status`], stopped after `timeout`.
+fn run_git_status_once(
+    repo: &Repo,
+    git: &GitLocation,
+    env: Option<&HashMap<String, String>>,
+    timeout: Duration,
 ) -> Result<Status> {
     let mut command = Command::new(&git.path);
     if let Some(env) = env {
@@ -234,7 +269,7 @@ fn run_git_status(
     let group = crate::platform::ChildGroup::adopt_std(&child);
     let stdout = child.stdout.take().map(drain);
     let stderr = child.stderr.take().map(drain);
-    let output = match waited(stdout.as_ref(), GIT_STATUS_TIMEOUT) {
+    let output = match waited(stdout.as_ref(), timeout) {
         Ok(bytes) => bytes,
         Err(e) => {
             group.end_std(&mut child, crate::platform::CHILD_TERM_GRACE);
@@ -282,10 +317,7 @@ fn waited(rx: Option<&mpsc::Receiver<Vec<u8>>>, timeout: Duration) -> Result<Vec
         Some(Ok(bytes)) => Ok(bytes),
         Some(Err(mpsc::RecvTimeoutError::Timeout)) => Err(CoreError::new(
             ErrorKind::GitFailed,
-            format!(
-                "git status did not finish within {} seconds.",
-                timeout.as_secs()
-            ),
+            timeout_message(timeout),
         )),
         Some(Err(mpsc::RecvTimeoutError::Disconnected)) | None => Err(unread()),
     }
@@ -836,6 +868,52 @@ u UU N... 100644 100644 100644 100644 aa bb cc both\0\
         let (tx, rx) = mpsc::channel();
         tx.send(b"out".to_vec()).unwrap();
         assert_eq!(waited(Some(&rx), Duration::from_secs(1)).unwrap(), b"out");
+    }
+
+    /// A run stopped at the time limit is tried once more, and only once; any other
+    /// failure, or a success, is the answer at once.
+    #[test]
+    fn a_timed_out_status_is_tried_once_more() {
+        let late = || {
+            Err(CoreError::new(
+                ErrorKind::GitFailed,
+                timeout_message(GIT_STATUS_TIMEOUT),
+            ))
+        };
+        let ok = || Ok(Status::default());
+        let mut runs = 0;
+        let answer = retried_once(|| {
+            runs += 1;
+            if runs == 1 { late() } else { ok() }
+        });
+        assert!(answer.is_ok());
+        assert_eq!(runs, 2);
+        let mut runs = 0;
+        let answer = retried_once(|| {
+            runs += 1;
+            late()
+        });
+        assert_eq!(
+            answer.unwrap_err().message,
+            "git status did not finish within 10 seconds."
+        );
+        assert_eq!(runs, 2);
+        let mut runs = 0;
+        let answer = retried_once(|| {
+            runs += 1;
+            Err(CoreError::new(ErrorKind::GitFailed, "git status failed."))
+        });
+        assert_eq!(answer.unwrap_err().message, "git status failed.");
+        assert_eq!(runs, 1);
+        let mut runs = 0;
+        assert!(
+            retried_once(|| {
+                runs += 1;
+                ok()
+            })
+            .is_ok()
+        );
+        assert_eq!(runs, 1);
     }
 
     /// A status read opens one handle (and reads the configuration once), not one for
