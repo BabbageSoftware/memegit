@@ -2892,7 +2892,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "memegit"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "dirs",
  "memegit-core",
@@ -2911,7 +2911,7 @@ dependencies = [
 
 [[package]]
 name = "memegit-askpass"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "memegit-core",
  "tempfile",
@@ -2921,7 +2921,7 @@ dependencies = [
 
 [[package]]
 name = "memegit-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "gix",
  "libc",
@@ -2945,7 +2945,7 @@ dependencies = [
 
 [[package]]
 name = "memegit-fixtures"
-version = "0.2.2"
+version = "0.2.3"
 
 [[package]]
 name = "memmap2"
