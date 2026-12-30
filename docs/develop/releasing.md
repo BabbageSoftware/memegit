@@ -44,8 +44,8 @@ code signing and Apple notarisation.
    `package.json`, and commit it to `main`. The app's version comes from `Cargo.toml`.
 2. Tag and push:
 
-       git tag v0.2.4
-       git push origin v0.2.4
+       git tag v0.2.5
+       git push origin v0.2.5
 
 3. `.github/workflows/release.yml` checks the tag matches the version, builds Windows (on
    GitHub's runner) and macOS on Apple silicon (on GitHub's hosted Mac), signs the
