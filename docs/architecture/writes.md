@@ -398,7 +398,10 @@ Staging, unstaging, staging single lines, and discarding.
 Merge, rebase, cherry-pick (one commit or a run), revert, reset.
 
 - Whatever the interface names is resolved with `gix` and handed to Git as a reference
-  name or a commit id, after `--end-of-options` (`revision_arg`).
+  name or a commit id, after `--end-of-options` (`revision_arg`): the short name only when
+  exactly one of the names Git tries for it exists, else the full name (Git refuses to start
+  a branch from an ambiguous name such as `origin/x` when a local branch `origin/x` and the
+  remote branch `origin/x` both exist).
 - Runs `git merge --no-ff|--ff --no-edit`, `git rebase`, `git cherry-pick`, `git revert`,
   `git reset --quiet --soft|--mixed|--hard --end-of-options <oid> --`; the hard reset adds
   `--no-recurse-submodules`, so it never changes the work inside a submodule, whatever
