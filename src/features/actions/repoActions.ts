@@ -90,7 +90,7 @@ function amendThenContinue(): string | null {
   return amend === null || cont === null ? null : `${amend} && ${cont}`;
 }
 
-/** What Push of `branch` (null: the current one) runs, filled in, for a branch with commits and an upstream on a remote; null otherwise. */
+/** What Push of `branch` (null: the current one) runs, filled in, for a branch with commits and an upstream on a remote under its own name; null otherwise. */
 function pushCommand(refs: Refs_Serialize | null, branch: string | null = null): string | null {
   const plan = pushPlan(refs, branch);
   if (plan.kind !== "Upstream" || tracked(refs, branch)?.info == null) return null;
@@ -102,7 +102,7 @@ function pullCommand(t: Tracked | null): string | null {
   return t?.upstream?.kind === "Remote" ? filled("Fetch", t.upstream.remote, null) : null;
 }
 
-/** Push's variant for `branch` (null: the current branch): one that sets the upstream when the dialog will. */
+/** Push's variant for `branch` (null: the current branch): one that sets the upstream when the dialog will (no upstream, or one on a remote under another name). */
 function pushPreview(refs: Refs_Serialize | null, branch: string | null = null): PreviewKey {
   const plan = pushPlan(refs, branch);
   return plan.kind === "Ask" && !plan.keeps ? "PushSetUpstream" : "Push";
@@ -253,7 +253,7 @@ export function branchRemoteActions(bench: Workbench, branch: string, busy: stri
     {
       kind: "run",
       id: "ref.push",
-      // Opening the `Push NAME` dialog (no upstream on a remote): the label says it asks.
+      // Opening the `Push NAME` dialog (no upstream on a remote under its own name): the label says it asks.
       label: asksWhere(refs, branch) ? `Push ${branch}…` : `Push ${branch}`,
       title: pushTitle(refs, branch),
       disabled,

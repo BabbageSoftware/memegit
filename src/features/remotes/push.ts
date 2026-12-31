@@ -46,18 +46,26 @@ function destinationInputs(refs: Refs_Serialize | null | undefined, branch: stri
 
 /**
  * What Push of `branch` (null: the current branch) does, from the references held: with an
- * upstream on a remote, it pushes there at once (`Upstream`); with none, or one that is a
- * local branch, it asks where (`Ask`), every time; before the references are read, or with
- * HEAD detached, the core decides and refuses in words (`Core`).
+ * upstream on a remote under the branch's own name, it pushes there at once (`Upstream`), the
+ * rule of Git's `push.default = simple`. Otherwise it asks where (`Ask`), every time: with no
+ * upstream (`keeps` false, `elsewhere` null); with a local branch as upstream, which the push
+ * keeps (`keeps` true); or with an upstream on a remote under another name (`elsewhere`, its
+ * remote and branch), which the push replaces by the branch chosen. Before the references are
+ * read, or with HEAD detached, the core decides and refuses in words (`Core`).
  */
-export type PushPlan = { kind: "Upstream"; local: string; remote: string; branch: string } | { kind: "Ask"; local: string; keeps: boolean } | { kind: "Core" };
+export type PushPlan =
+  | { kind: "Upstream"; local: string; remote: string; branch: string }
+  | { kind: "Ask"; local: string; keeps: boolean; elsewhere: { remote: string; branch: string } | null }
+  | { kind: "Core" };
 
 /** The `PushPlan` of `branch` (null: the current branch) from references `refs`; asks the core nothing. */
 export function pushPlan(refs: Refs_Serialize | null | undefined, branch: string | null = null): PushPlan {
   const t = tracked(refs, branch);
   if (t === null) return { kind: "Core" };
-  if (t.upstream?.kind === "Remote") return { kind: "Upstream", local: t.name, remote: t.upstream.remote, branch: t.upstream.branch };
-  return { kind: "Ask", local: t.name, keeps: t.upstream?.kind === "Local" };
+  const up = t.upstream;
+  if (up?.kind === "Remote" && up.branch === t.name) return { kind: "Upstream", local: t.name, remote: up.remote, branch: up.branch };
+  if (up?.kind === "Remote") return { kind: "Ask", local: t.name, keeps: false, elsewhere: { remote: up.remote, branch: up.branch } };
+  return { kind: "Ask", local: t.name, keeps: up?.kind === "Local", elsewhere: null };
 }
 
 /**
@@ -70,7 +78,7 @@ export function asksWhere(refs: Refs_Serialize | null | undefined, branch: strin
 
 /**
  * Push of `branch` (null: the current branch), run under `name`: at once to its upstream on
- * a remote, else through the `Push NAME` dialog, which asks where. A branch with no commits
+ * a remote under its own name, else through the `Push NAME` dialog, which asks where. A branch with no commits
  * yet has nothing to push: no dialog is asked first, the core refuses at once in its words.
  */
 export function pushOrAsk(bench: Workbench, name: string, branch: string | null = null): Promise<void> {
