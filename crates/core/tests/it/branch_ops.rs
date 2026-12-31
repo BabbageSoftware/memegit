@@ -144,6 +144,73 @@ fn with_remote() -> (TestRepo, TestRepo, String) {
     (upstream, local, x)
 }
 
+/// A branch made from a remote branch with another name has no upstream, so a push never
+/// goes to that other branch unasked; switched to or not.
+#[tokio::test(flavor = "current_thread")]
+async fn branch_create_from_a_remote_branch_with_another_name_has_no_upstream() {
+    for checkout in [false, true] {
+        let (_upstream, repo, x) = with_remote();
+        let (writer, _) = repo.writer();
+        writer
+            .branch_create("mine", "origin/x", checkout)
+            .await
+            .unwrap();
+        assert_eq!(repo.git(&["rev-parse", "refs/heads/mine"]), x);
+        assert!(
+            !repo.try_git(&["config", "branch.mine.remote"]),
+            "checkout {checkout}"
+        );
+        assert!(
+            !repo.try_git(&["config", "branch.mine.merge"]),
+            "checkout {checkout}"
+        );
+        let expected = if checkout { "mine" } else { "main" };
+        assert_eq!(head(&repo), HeadState::Branch(expected.into()));
+    }
+}
+
+/// A branch made from the remote branch of its own name tracks it, as Git's configuration
+/// says (by default it does); the start may be the short or the full name.
+#[tokio::test(flavor = "current_thread")]
+async fn branch_create_from_the_remote_branch_of_its_own_name_tracks_it() {
+    for (checkout, start) in [
+        (false, "origin/x"),
+        (true, "origin/x"),
+        (false, "refs/remotes/origin/x"),
+        (true, "refs/remotes/origin/x"),
+    ] {
+        let (_upstream, repo, x) = with_remote();
+        let (writer, _) = repo.writer();
+        writer.branch_create("x", start, checkout).await.unwrap();
+        assert_eq!(repo.git(&["rev-parse", "refs/heads/x"]), x);
+        assert_eq!(repo.git(&["config", "branch.x.remote"]), "origin");
+        assert_eq!(repo.git(&["config", "branch.x.merge"]), "refs/heads/x");
+    }
+}
+
+/// Only a remote branch with the branch's own name is tracked: with `branch.autoSetupMerge`
+/// set to `always`, a branch made from a local branch still gets no upstream.
+#[tokio::test(flavor = "current_thread")]
+async fn branch_create_from_a_local_branch_has_no_upstream_even_when_git_would_track() {
+    for checkout in [false, true] {
+        let (_upstream, repo, _) = with_remote();
+        repo.git(&["config", "branch.autoSetupMerge", "always"]);
+        let (writer, _) = repo.writer();
+        writer
+            .branch_create("topic", "main", checkout)
+            .await
+            .unwrap();
+        assert!(
+            !repo.try_git(&["config", "branch.topic.remote"]),
+            "checkout {checkout}"
+        );
+        assert!(
+            !repo.try_git(&["config", "branch.topic.merge"]),
+            "checkout {checkout}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn switching_to_a_remote_branch_creates_a_tracking_branch() {
     let (_upstream, repo, x) = with_remote();

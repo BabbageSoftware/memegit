@@ -3,7 +3,7 @@
  * from the same entries, under their own labels (`Start a feature…` in the menu,
  * `Git flow: start a feature…` in the palette). Each opens a dialog and has the preview of
  * the write that dialog runs, as `remote.add` has `RemoteAdd`: set up and its settings
- * `FlowConfig`, a start `BranchCreateSwitch`. A finish is several writes, each shown as its
+ * `FlowConfig`, a start `BranchCreateSwitchNoTrack`. A finish is several writes, each shown as its
  * own step, so it has none. Each waits while a write of the repository runs, as the
  * toolbar's buttons do. `Finish feature NAME…` is the same entry in a flow branch's menu
  * and in the toolbar's.
@@ -39,7 +39,7 @@ function startAction(bench: Workbench, busy: string | null, kind: FlowKind, labe
     label,
     disabled: busy,
     // The start dialog's write: `Create branch and switch`.
-    preview: "BranchCreateSwitch",
+    preview: "BranchCreateSwitchNoTrack",
     run: () => bench.openDialog({ kind: "FlowStart", flow: kind }),
   };
 }

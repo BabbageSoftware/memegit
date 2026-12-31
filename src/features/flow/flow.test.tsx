@@ -213,9 +213,9 @@ describe("the Git flow menu", () => {
     expect(keys()).toEqual([["flow.setup", "FlowConfig"]]);
     refsNow = { ...READY, head: { Branch: "feature/login" } };
     expect(keys()).toEqual([
-      ["flow.start.feature", "BranchCreateSwitch"],
-      ["flow.start.release", "BranchCreateSwitch"],
-      ["flow.start.hotfix", "BranchCreateSwitch"],
+      ["flow.start.feature", "BranchCreateSwitchNoTrack"],
+      ["flow.start.release", "BranchCreateSwitchNoTrack"],
+      ["flow.start.hotfix", "BranchCreateSwitchNoTrack"],
       // A finish is several writes: each shows as its own step.
       ["flow.finish", null],
       ["flow.setup", "FlowConfig"],

@@ -186,7 +186,7 @@ export function toolbarActions(bench: Workbench, refs: Refs_Serialize | null, na
       short: "Branch",
       title: `Create a branch at ${oneLine(headName(refs?.head))}`,
       disabled: busy ?? (at ? null : "There is no commit to branch from yet"),
-      preview: "BranchCreateSwitch",
+      preview: "BranchCreateSwitchNoTrack",
       run: () => at && bench.openDialog({ kind: "CreateBranch", start: at, startLabel: `${headName(refs?.head)} (${short(at)})` }),
     },
     {
