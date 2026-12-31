@@ -1365,7 +1365,8 @@ fn a_pull_requests_head_is_fetched_through_the_plan() {
     let t = setup(&[]);
     let bare = with_pull_head(&t);
     t.repo.git(&["remote", "set-url", "origin", &bare.url()]);
-    t.repo.git(&["config", "http.sslCAInfo", "/nonexistent/ca.pem"]);
+    t.repo
+        .git(&["config", "http.sslCAInfo", "/nonexistent/ca.pem"]);
     t.runner.force_sign_in_for_tests();
     pr_fetch_head(&t).unwrap();
     assert!(!fetch_line(&t).contains("credential.helper="));
