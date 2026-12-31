@@ -333,10 +333,10 @@ mod tests {
         let seen = server.seen();
         assert_eq!(seen[0].method, "POST");
         assert_eq!(seen[0].path, "/login/device/code");
-        // Both permissions in one request, space-separated.
+        // Every permission in one request, space-separated.
         assert_eq!(
             seen[0].body,
-            "client_id=client123&scope=write%3Apublic_key+repo"
+            "client_id=client123&scope=write%3Apublic_key+repo+workflow"
         );
         assert_eq!(seen[0].header("accept"), Some("application/json"));
         assert_eq!(seen[1].path, "/login/oauth/access_token");
