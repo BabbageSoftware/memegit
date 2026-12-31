@@ -256,5 +256,10 @@ ends.
 - `GitPerseus could not sign in to GitHub for this run. Connect again, or ask the organisation to
   allow GitPerseus.`
   See [GitHub](github.md).
+- `GitHub refused the push: it changes a workflow file under .github/workflows, and the sign-in
+  used lacks the workflow permission. If you are connected to GitHub in GitPerseus, connect again
+  in the GitHub section of Settings, then push again.`
+  A sign-in made before GitPerseus asked for that permission does not have it; a new one does.
+  If you push with a token or password of your own, give it the `workflow` permission on GitHub.
 - `The remote did not answer within 30 seconds.`
   A background fetch timed out; it is tried again later.

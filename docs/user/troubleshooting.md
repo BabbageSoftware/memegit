@@ -92,6 +92,14 @@ organisation then has to approve it); **Sign in to the organisation** opens its 
 page; **Open on GitHub** opens the repository. Then fetch again: the warning mark on the remote
 goes once a run works. See [GitHub](github.md#when-gitperseus-has-no-access-to-a-repository).
 
+## "GitHub refused the push: it changes a workflow file"
+
+The push creates or changes a file under `.github/workflows`, and GitHub lets only a sign-in with
+the `workflow` permission do that over HTTPS. A GitHub sign-in made in GitPerseus before it asked
+for that permission lacks it: connect again in the GitHub section of [Settings](settings.md), then
+push again. If the push used a token of your own, give that token the `workflow` permission on
+GitHub. See [Pull, push and fetch](sync.md#if-something-goes-wrong).
+
 ## Hooks or signing cannot find their tools
 
 GitPerseus runs Git with your login shell's environment, so your `PATH` applies.

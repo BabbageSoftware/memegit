@@ -18,6 +18,9 @@ creates and forks repositories, and works with pull requests.
    GitHub:` with **Open GitHub**.
    Above them it says `GitHub opened in your browser. The code is copied: paste it there.`
 5. On GitHub, paste the code and approve GitPerseus.
+   GitHub lists what the sign-in may do: add SSH keys to your account (`write:public_key`),
+   read and write your repositories (`repo`), and push changes to the files under
+   `.github/workflows` (`workflow`), which GitHub refuses over HTTPS without it.
 6. Meanwhile the dialog says `Waiting for GitHub…`.
    Once you approve, it closes by itself.
 
@@ -263,6 +266,11 @@ Press **Disconnect** in the **Account** row.
   The notice offers **Connect…**.
 - `GitHub refused this push: your account cannot write to this repository. Fork it with Fork on
   GitHub… on the remote's menu, then push to your fork.`
+- `GitHub refused the push: it changes a workflow file under .github/workflows, and the sign-in
+  used lacks the workflow permission. If you are connected to GitHub in GitPerseus, connect again
+  in the GitHub section of Settings, then push again.`
+  A sign-in made before GitPerseus asked for the `workflow` permission lacks it; connecting again
+  asks for it.
 - `GitPerseus already has an SSH key. Remove it first to make a new one.`
 - `An SSH key is already being made.`
   Wait for the first press to finish.
