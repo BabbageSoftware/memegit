@@ -51,7 +51,7 @@ pub const MAX_COPY_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_COPY_FILES: u32 = 5_000;
 /// Where undo keeps its index copies, relative to the worktree's git directory.
 pub const UNDO_DIR: &str = "perseus/undo";
-/// Where the app kept them before its rename (memegit, up to 0.2.2): only swept of what
+/// Where the app kept them before its rename (memegit, up to 0.2.5): only swept of what
 /// ended processes left (`UndoStore::sweep`), never written.
 pub(crate) const OLD_UNDO_DIR: &str = "memegit/undo";
 /// Who ended an open operation the app did not see end.

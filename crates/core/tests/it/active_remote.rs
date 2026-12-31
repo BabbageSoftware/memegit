@@ -528,7 +528,7 @@ async fn an_earlier_value_outside_the_name_rule_is_not_kept_and_the_step_is_not_
 
 // ---- the key of the app before its rename ----
 
-/// The key memegit (the app's name up to 0.2.2) wrote: read when the app's own is absent.
+/// The key memegit (the app's name up to 0.2.5) wrote: read when the app's own is absent.
 const OLD_KEY: &str = "memegit.activeRemote";
 
 /// The old key in the repository's own configuration; `None` when unset.

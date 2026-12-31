@@ -566,7 +566,7 @@ read that runs Git with no log at hand (the status read, `Repo` opening).
   after launch without the person asking (see [github.md](github.md#sign-in-by-the-device-flow)).
 - **Test:** `connecting_keeps_the_token_in_the_store_only` (`account.rs`, with `MemoryStore`)
   holds what is stored.
-- **After the rename:** the item memegit (the app up to 0.2.2) kept, service
+- **After the rename:** the item memegit (the app up to 0.2.5) kept, service
   `com.memegit.app.github`, is never read, written or deleted; the person signs in again and
   removes it by hand ([../user/installing.md](../user/installing.md#coming-from-memegit)). The
   same holds for the Windows credential of that name.

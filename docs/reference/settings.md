@@ -111,8 +111,8 @@ A `priority_branches` key is the repository's canonical common Git folder, so ev
 of one repository shares one list. A branch renamed in the app keeps its place on the list
 (`rename_priority_branch`); a pattern is never rewritten.
 
-A pattern is saved as the string typed, in the same list as the names. memegit 0.2.2 and earlier
-(GitPerseus was called memegit up to 0.2.2) keep only the entries that are branch names when they
+A pattern is saved as the string typed, in the same list as the names. memegit 0.2.5 and earlier
+(GitPerseus was called memegit up to 0.2.5) keep only the entries that are branch names when they
 read the file: a pattern is dropped on reading (the other entries of its list are kept, and a list
 left empty is dropped), and the next time such a version saves the settings the pattern is gone
 from the file.

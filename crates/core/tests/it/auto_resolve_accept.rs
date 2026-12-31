@@ -504,7 +504,7 @@ async fn undoing_a_side_taken_on_an_edited_file_keeps_the_edits_safe() {
     assert_eq!(repo.read("src/lib.rs"), b"edited by hand\n");
 }
 
-/// What automatic resolution kept while the app was called memegit (up to 0.2.2), in
+/// What automatic resolution kept while the app was called memegit (up to 0.2.5), in
 /// `.git/memegit/auto-resolve`, is read while the new folder is absent: the file is listed,
 /// its conflict can be put back, and the old folder goes with its last entry.
 #[tokio::test(flavor = "current_thread")]

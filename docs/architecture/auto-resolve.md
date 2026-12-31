@@ -408,7 +408,7 @@ file as `Panicked`.
 
 `store.rs` keeps, under the git directory, `perseus/auto-resolve/`. While nothing is at that
 name, it uses `memegit/auto-resolve/` instead when that is a folder and not a link (`OLD_DIR`: the
-folder of the app before its rename, memegit up to 0.2.2), so a stop memegit resolved automatically
+folder of the app before its rename, memegit up to 0.2.5), so a stop memegit resolved automatically
 can still be accepted or put back after the update; its record is read as untrusted as the new
 one's, and the old folder goes with its stop as the new one does.
 

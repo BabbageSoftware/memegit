@@ -786,7 +786,7 @@ async fn a_writer_keeps_its_copies_in_its_own_folder_and_removes_only_its_own() 
     );
 }
 
-/// The undo folder of the app before its rename (memegit, up to 0.2.2) is swept by the same
+/// The undo folder of the app before its rename (memegit, up to 0.2.5) is swept by the same
 /// rule: what an ended process left goes, a live process's folder stays, and nothing new is
 /// written there.
 #[tokio::test(flavor = "current_thread")]

@@ -34,7 +34,7 @@ use crate::Repo;
 
 /// The folder, under the git directory.
 const DIR: &str = "perseus/auto-resolve";
-/// The folder the app used before its rename (memegit, up to 0.2.2), under the git
+/// The folder the app used before its rename (memegit, up to 0.2.5), under the git
 /// directory: read in place of [`DIR`] while that one is absent ([`dir`]).
 const OLD_DIR: &str = "memegit/auto-resolve";
 /// The record's file name, in the folder.

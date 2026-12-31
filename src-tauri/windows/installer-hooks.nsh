@@ -3,7 +3,7 @@
 ; (pinned `@tauri-apps/cli`) includes this file near its top and inserts
 ; `NSIS_HOOK_POSTINSTALL` at the end of `Section Install`, after its own shortcuts.
 ;
-; Why: GitPerseus was called memegit up to 0.2.2. memegit 0.2.2 updates itself by running
+; Why: GitPerseus was called memegit up to 0.2.5. memegit 0.2.2 updates itself by running
 ; GitPerseus's installer with `/UPDATE`. A new product name installs beside memegit
 ; (`%LOCALAPPDATA%\GitPerseus`, its own uninstall entry), and in update mode the template
 ; creates no shortcut. Without this hook the person's Start menu still opens memegit 0.2.2,

@@ -68,7 +68,7 @@ shows that the file was built from this repository by its release workflow.
 
 ## Coming from memegit
 
-GitPerseus was called memegit up to version 0.2.2. memegit 0.2.2's updater is built to install
+GitPerseus was called memegit up to version 0.2.5. memegit 0.2.2's updater is built to install
 GitPerseus as its next version: it reads the same release address, and GitPerseus's update
 packages are signed with the same key. You can also install GitPerseus fresh, as above.
 

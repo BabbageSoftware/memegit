@@ -341,7 +341,7 @@ pub(crate) fn stored_address(config: &gix::config::File, name: &str) -> Option<S
 /// with the configured remotes' names.
 pub const ACTIVE_REMOTE_KEY: &str = "perseus.activeRemote";
 
-/// The key the app wrote before its rename (memegit, up to 0.2.2), read in place of
+/// The key the app wrote before its rename (memegit, up to 0.2.5), read in place of
 /// [`ACTIVE_REMOTE_KEY`] while that one is absent, exactly as that one is read: from the
 /// repository's own configuration, and only compared with the configured remotes' names.
 /// Never written nor removed: another copy of the old app may still use it.

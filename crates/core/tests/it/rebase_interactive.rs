@@ -619,7 +619,7 @@ async fn a_folder_left_by_a_killed_run_is_found_by_its_name() {
     assert!(leftovers(&repo).is_empty());
 }
 
-/// A rebase the app stopped while it was called memegit (up to 0.2.2) kept its messages in
+/// A rebase the app stopped while it was called memegit (up to 0.2.5) kept its messages in
 /// `rebase-merge/memegit`: a continue after the rename still gives each reworded commit the
 /// message typed in the dialog.
 #[tokio::test(flavor = "current_thread")]

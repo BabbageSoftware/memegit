@@ -132,7 +132,7 @@ pub const EMPTY_MESSAGE: &str = "A reworded or squashed commit needs a message."
 const STAGING: &str = "perseus-rebase";
 /// Where it is kept while the rebase is stopped, in `rebase-merge`.
 const KEPT: &str = "perseus";
-/// Where the app kept it before its rename (memegit, up to 0.2.2), in `rebase-merge`: read
+/// Where the app kept it before its rename (memegit, up to 0.2.5), in `rebase-merge`: read
 /// in place of [`KEPT`] while that one is absent ([`kept_dir`]).
 const OLD_KEPT: &str = "memegit";
 /// The todo list's file in the folder.

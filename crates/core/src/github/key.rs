@@ -33,7 +33,7 @@ const COMMENT: &str = "GitPerseus";
 /// The longest public key file read.
 const MAX_PUBLIC: u64 = 4096;
 
-/// The private key's file name the app used before its rename (memegit, up to 0.2.2); the
+/// The private key's file name the app used before its rename (memegit, up to 0.2.5); the
 /// public key added `.pub`. Read by [`carry`] only.
 pub const OLD_KEY_FILE: &str = "memegit_ed25519";
 
