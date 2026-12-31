@@ -12,13 +12,15 @@
  * A push the remote rejects because its branch has commits this one does not
  * (`PushRejected`) is always told in a notice naming the repository and the branch,
  * whichever tab is shown and whether or not this toolbar is still mounted. Force is
- * offered only as a button on that notice ("Force push…"), which the person presses;
- * nothing opens by itself. Pressed, it reads the references and the push target afresh
+ * offered as a button on that notice ("Force push…"); while the refused repository's tab is
+ * the one shown, its question also opens at once, by itself (not while another write of the
+ * repository runs). Pressed or opened, it reads the references and the push target afresh
  * and asks through a confirmation that names `--force-with-lease` and leases on the
- * remote-tracking commit shown in it. The confirmation is withdrawn when the repository
- * goes away, or HEAD, the branch or the remote-tracking branch moves while it is open (a
- * references read of its own, not the workspace's). A forced push that fails is never
- * offered again as is.
+ * remote-tracking commit shown in it, then, after a yes, through a last one saying the app
+ * cannot undo a push; only a yes to both sends it. Each confirmation is withdrawn when the
+ * repository goes away, or HEAD, the branch or the remote-tracking branch moves while it is
+ * open (a references read of its own, not the workspace's). A forced push that fails is
+ * never offered again as is.
  */
 import { useState, useSyncExternalStore, type ComponentType, type MouseEvent, type ReactNode } from "react";
 import { commands, type HeadState, type Refs_Serialize } from "../../ipc/bindings";

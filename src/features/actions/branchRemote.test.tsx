@@ -247,6 +247,14 @@ test("a rejected Push NAME offers force for that branch, confirmed and sent to w
   passArming();
   fireEvent.click(within(dialog).getByRole("button", { name: "Force push" }));
   await settle();
+  // The last question, then the forced push.
+  const last = screen.getByRole("alertdialog");
+  expect(last.textContent).toContain("Replace origin/feat for good?");
+  expect(commands.pushBranch).toHaveBeenCalledTimes(1);
+  passArming();
+  fireEvent.click(within(last).getByRole("button", { name: "Yes, force push" }));
+  await settle();
+  expect(commands.pushBranch).toHaveBeenCalledTimes(2);
   expect(commands.pushBranch).toHaveBeenLastCalledWith(
     1,
     "feat",
