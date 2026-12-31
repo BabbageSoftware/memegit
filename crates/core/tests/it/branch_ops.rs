@@ -266,6 +266,128 @@ async fn a_local_branch_named_like_a_remote_branch_is_not_taken_for_it() {
     );
 }
 
+/// The branch command run last, from the log.
+fn last_branch_command(oplog: &OpLog) -> String {
+    commands_run(oplog)
+        .into_iter()
+        .rfind(|c| c.starts_with("git branch") || c.starts_with("git switch"))
+        .unwrap()
+}
+
+/// With a local branch `origin/x` beside the remote branch `origin/x` (at another commit),
+/// the short name `origin/x` is ambiguous to Git, which refuses to start a branch from it.
+/// Each is passed by its full name, and the new branch starts where the start chosen is.
+/// Only the remote branch of the new branch's own name is tracked.
+#[tokio::test(flavor = "current_thread")]
+async fn branch_create_from_an_ambiguous_short_name_passes_the_full_name() {
+    for checkout in [false, true] {
+        let (_upstream, repo, x) = with_remote();
+        let main = repo.git(&["rev-parse", "main"]);
+        repo.git(&["branch", "--no-track", "origin/x", "main"]);
+        assert_ne!(main, x);
+        let (writer, oplog) = repo.writer();
+
+        writer
+            .branch_create("x", "refs/remotes/origin/x", checkout)
+            .await
+            .unwrap();
+        assert_eq!(repo.git(&["rev-parse", "refs/heads/x"]), x);
+        assert_eq!(repo.git(&["config", "branch.x.remote"]), "origin");
+        assert_eq!(repo.git(&["config", "branch.x.merge"]), "refs/heads/x");
+        let expected = if checkout {
+            "git switch --create x --end-of-options refs/remotes/origin/x"
+        } else {
+            "git branch --end-of-options x refs/remotes/origin/x"
+        };
+        assert_eq!(last_branch_command(&oplog), expected);
+        if checkout {
+            writer.branch_switch("main").await.unwrap();
+        }
+
+        writer
+            .branch_create("from-local", "refs/heads/origin/x", checkout)
+            .await
+            .unwrap();
+        assert_eq!(repo.git(&["rev-parse", "refs/heads/from-local"]), main);
+        assert!(!repo.try_git(&["config", "branch.from-local.remote"]));
+        let expected = if checkout {
+            "git switch --create from-local --no-track --end-of-options refs/heads/origin/x"
+        } else {
+            "git branch --no-track --end-of-options from-local refs/heads/origin/x"
+        };
+        assert_eq!(last_branch_command(&oplog), expected);
+        if checkout {
+            writer.branch_switch("main").await.unwrap();
+        }
+
+        // The short name is Git's and gix's local branch: that one, by its full name.
+        writer
+            .branch_create("short", "origin/x", checkout)
+            .await
+            .unwrap();
+        assert_eq!(repo.git(&["rev-parse", "refs/heads/short"]), main);
+        assert!(last_branch_command(&oplog).ends_with(" refs/heads/origin/x"));
+    }
+}
+
+/// A branch from local branch `origin/x` named `x`, with the remote branch `origin/x` also
+/// there, is made from the local one, with no upstream: it is not the remote branch of its
+/// own name.
+#[tokio::test(flavor = "current_thread")]
+async fn a_branch_named_x_from_local_origin_x_does_not_track_the_remote_branch() {
+    let (_upstream, repo, _) = with_remote();
+    let main = repo.git(&["rev-parse", "main"]);
+    repo.git(&["branch", "--no-track", "origin/x", "main"]);
+    let (writer, _) = repo.writer();
+    writer
+        .branch_create("x", "refs/heads/origin/x", false)
+        .await
+        .unwrap();
+    assert_eq!(repo.git(&["rev-parse", "refs/heads/x"]), main);
+    assert!(!repo.try_git(&["config", "branch.x.remote"]));
+}
+
+/// A tag and a branch of one name (at different commits): each start is passed by its full
+/// name and the branch starts at its commit; a name only one reference has stays short.
+#[tokio::test(flavor = "current_thread")]
+async fn a_tag_and_a_branch_of_one_name_are_passed_by_their_full_names() {
+    let (repo, first) = base();
+    repo.git(&["tag", "dup"]);
+    repo.write("a.txt", b"two\n");
+    let second = repo.commit("second");
+    repo.git(&["branch", "dup"]);
+    let (writer, oplog) = repo.writer();
+
+    writer
+        .branch_create("from-tag", "refs/tags/dup", false)
+        .await
+        .unwrap();
+    assert_eq!(repo.git(&["rev-parse", "refs/heads/from-tag"]), first);
+    assert_eq!(
+        last_branch_command(&oplog),
+        "git branch --no-track --end-of-options from-tag refs/tags/dup"
+    );
+
+    writer
+        .branch_create("from-branch", "refs/heads/dup", false)
+        .await
+        .unwrap();
+    assert_eq!(repo.git(&["rev-parse", "refs/heads/from-branch"]), second);
+    assert_eq!(
+        last_branch_command(&oplog),
+        "git branch --no-track --end-of-options from-branch refs/heads/dup"
+    );
+
+    writer
+        .branch_create("from-main", "refs/heads/main", false)
+        .await
+        .unwrap();
+    assert_eq!(
+        last_branch_command(&oplog),
+        "git branch --no-track --end-of-options from-main main"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn checkout_detached_detaches_head_at_the_commit() {
     let (repo, first) = base();
