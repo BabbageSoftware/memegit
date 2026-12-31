@@ -395,10 +395,19 @@ pub(crate) fn stopped(status: &Status) -> Option<String> {
 }
 
 /// The argument that names `rev` (a branch, remote branch, tag, or full commit id
-/// chosen in the interface) to Git: the reference's short name when that leads back to
-/// the same reference (so Git words messages as from the command line, `Merge branch
-/// 'x'`), else its full name, or the commit id. Fails before Git runs when `rev` names
-/// nothing that leads to a commit.
+/// chosen in the interface) to Git: the reference's short name when Git reads it as this
+/// reference and nothing else (so Git words messages as from the command line, `Merge
+/// branch 'x'`), else its full name, or the commit id. Fails before Git runs when `rev`
+/// names nothing that leads to a commit.
+///
+/// Git looks a short name up by its `ref_rev_parse_rules` (`<short>`, `refs/<short>`,
+/// `refs/tags/<short>`, `refs/heads/<short>`, `refs/remotes/<short>`,
+/// `refs/remotes/<short>/HEAD`); when more than one of them exists the name is ambiguous,
+/// and `git branch` or `git switch --create` refuse it (`ambiguous object name`). So the
+/// short name is given only when exactly one of them exists and it is this reference: not
+/// for local branch `origin/x` beside remote branch `origin/x`, nor for a tag and a branch
+/// of one name. A short name of 40 or 64 hex digits, which Git reads as a commit id, and
+/// one that starts with `-`, are never given either.
 pub(crate) fn revision_arg(repo: &Repo, rev: &str) -> Result<String> {
     if let Ok(id) = parse_oid(rev) {
         return commit_id(repo, rev).map(|_| id.to_string());
@@ -428,12 +437,38 @@ pub(crate) fn revision_arg(repo: &Repo, rev: &str) -> Result<String> {
         return Ok(id.to_string());
     };
     let short = reference.name().shorten().to_string();
-    let same = |name: &str| matches!(gix.try_find_reference(name), Ok(Some(r)) if r.name().as_bstr() == full.as_str());
-    Ok(if !short.starts_with('-') && same(&short) {
-        short
-    } else {
-        full
-    })
+    let looks_like_id =
+        matches!(short.len(), 40 | 64) && short.bytes().all(|b| b.is_ascii_hexdigit());
+    Ok(
+        if !short.starts_with('-') && !looks_like_id && only_match(&gix, &short, &full) {
+            short
+        } else {
+            full
+        },
+    )
+}
+
+/// Whether, of the names Git tries for `short` (its `ref_rev_parse_rules`), exactly one
+/// exists, and it is `full`. Each is looked up as itself: a lookup that finds another
+/// reference does not count for it. Unreadable counts as existing, so the full name is
+/// given.
+fn only_match(gix: &gix::Repository, short: &str, full: &str) -> bool {
+    let candidates = [
+        short.to_string(),
+        format!("refs/{short}"),
+        format!("refs/tags/{short}"),
+        format!("refs/heads/{short}"),
+        format!("refs/remotes/{short}"),
+        format!("refs/remotes/{short}/HEAD"),
+    ];
+    let mut found = candidates
+        .iter()
+        .filter(|name| match gix.try_find_reference(name.as_str()) {
+            Ok(Some(r)) => r.name().as_bstr() == name.as_str(),
+            Ok(None) => false,
+            Err(_) => true,
+        });
+    found.next().is_some_and(|one| one == full) && found.next().is_none()
 }
 
 /// `oid`, a full 40-character commit id, checked to name a commit in the repository.

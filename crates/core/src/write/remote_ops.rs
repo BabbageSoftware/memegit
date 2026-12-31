@@ -1463,7 +1463,11 @@ pub(crate) async fn run_push(
     let line = status_line(&out.stdout, source, target);
     // Git prints some reasons only in its status table (a server's `ng` text, for
     // example): the one line's summary joins the detail, as text from the server.
-    if let Some((_, summary)) = &line {
+    if let Some((flag, summary)) = &line {
+        // The server's reason only chooses our own sentence; none of it is copied there.
+        if lacks_workflow_scope(flag, summary) {
+            err.message = NO_WORKFLOW_SCOPE.into();
+        }
         let note = format!("Git's status for {target}: {}", shown_summary(summary));
         err.detail = Some(match err.detail {
             Some(detail) if !detail.is_empty() => format!("{detail}\n{note}"),
@@ -1933,6 +1937,27 @@ fn status_line(stdout: &[u8], source: &str, target: &str) -> Option<(String, Str
     found.next().is_none().then_some(one)
 }
 
+/// Shown when GitHub refused a push because it changes a workflow file and the sign-in
+/// that answered it lacks the `workflow` permission ([`lacks_workflow_scope`]).
+pub const NO_WORKFLOW_SCOPE: &str = "GitHub refused the push: it changes a workflow file under \
+     .github/workflows, and the sign-in used lacks the workflow permission. If you are \
+     connected to GitHub in GitPerseus, connect again in the GitHub section of Settings, then \
+     push again.";
+
+/// Whether a ref's status line (its flag and summary, from [`status_line`]) is GitHub's
+/// refusal of a push that creates or changes a file under `.github/workflows` from a
+/// token without the `workflow` scope: `!` and `[remote rejected] (<reason>)`, the reason
+/// ending with ``without `workflow` scope``. GitHub words it so for an OAuth App's token
+/// and a personal access token alike. The reason is the server's text: it only decides
+/// this.
+pub(crate) fn lacks_workflow_scope(flag: &str, summary: &str) -> bool {
+    flag == "!"
+        && summary
+            .strip_prefix("[remote rejected] (")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .is_some_and(|reason| reason.ends_with("without `workflow` scope"))
+}
+
 /// Why Git did not update the ref, from its status line's flag and summary: only Git's
 /// own non-fast-forward family counts; anything else (`[remote rejected] (…)`, whose
 /// reason comes from the server, included) is `None`.
@@ -2295,6 +2320,48 @@ mod tests {
         let shown = shown_summary(&long);
         assert_eq!(shown.chars().count(), MAX_SUMMARY_CHARS + 1);
         assert!(shown.ends_with('…'));
+    }
+
+    /// GitHub's refusal for a token without the `workflow` scope is recognised from the
+    /// one status line for the pushed pair, by the end of its reason only.
+    #[test]
+    fn a_push_refused_for_the_workflow_scope_is_recognised() {
+        let lacks = |out: &str| {
+            status_line(out.as_bytes(), "refs/heads/f", "refs/heads/f")
+                .is_some_and(|(flag, summary)| lacks_workflow_scope(&flag, &summary))
+        };
+        let line = |reason: &str| {
+            format!(
+                "To https://github.com/o/r\n!\trefs/heads/f:refs/heads/f\t[remote rejected] ({reason})\nDone\n"
+            )
+        };
+        let oauth = "refusing to allow an OAuth App to create or update workflow \
+                     `.github/workflows/ci.yml` without `workflow` scope";
+        let token = "refusing to allow a Personal Access Token to create or update workflow \
+                     `.github/workflows/release.yml` without `workflow` scope";
+        assert!(lacks(&line(oauth)));
+        assert!(lacks(&line(token)));
+        // The words in the middle of another reason, or another kind of refusal.
+        assert!(!lacks(&line(&format!("{oauth}; also something else"))));
+        assert!(!lacks(&line("pre-receive hook declined")));
+        assert!(!lacks(&format!(
+            "!\trefs/heads/f:refs/heads/f\t[rejected] ({oauth})\n"
+        )));
+        assert!(!lacks(&format!(
+            " \trefs/heads/f:refs/heads/f\t[remote rejected] ({oauth})\n"
+        )));
+        // Another pair's line does not count.
+        assert!(!lacks(&format!(
+            "!\trefs/heads/g:refs/heads/g\t[remote rejected] ({oauth})\n"
+        )));
+        // Two lines for the pair (one forged) decide nothing.
+        let twice = format!(
+            "!\trefs/heads/f:refs/heads/f\t[remote rejected] (x\n\
+             !\trefs/heads/f:refs/heads/f\t[remote rejected] ({oauth})\n"
+        );
+        assert!(!lacks(&twice));
+        // None of the reason is in the message.
+        assert!(!NO_WORKFLOW_SCOPE.contains("ci.yml"));
     }
 
     /// Names a case-insensitive APFS volume reads as one folder get one name key.

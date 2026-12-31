@@ -16,7 +16,8 @@ The OAuth App's public client id is the constant `GITHUB_CLIENT_ID` in
 `crates/core/src/github/mod.rs`. `AppState::github` in `src-tauri/src/state.rs` passes it to
 `GithubAccount::new`. When it is empty, the feature says `GitHub sign-in is not set up in this
 build.` (`account::NOT_SET_UP`) and offers nothing. The permissions asked for are `SCOPE`:
-`write:public_key repo`.
+`write:public_key repo workflow` (`workflow`: GitHub refuses a push over HTTPS that creates
+or changes a file under `.github/workflows` from a sign-in without it).
 
 ## Sign-in by the device flow
 

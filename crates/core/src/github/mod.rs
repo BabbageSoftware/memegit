@@ -49,10 +49,11 @@ pub use repos::{ListProblem, ListState, ListedRepo, RepoPage};
 pub const GITHUB_CLIENT_ID: &str = "Ov23li8MhcuWBqNvqCry";
 
 /// The permissions asked for, in one request (GitHub takes them space-separated): adding
-/// a public key to the account, and `repo`, used to list the person's repositories and
-/// for pull requests: listing a branch's open ones, creating one, and setting its
-/// assignees, labels and reviewers.
-pub const SCOPE: &str = "write:public_key repo";
+/// a public key to the account; `repo`, used to list the person's repositories and for
+/// pull requests: listing a branch's open ones, creating one, and setting its assignees,
+/// labels and reviewers; and `workflow`, without which GitHub refuses a push over HTTPS
+/// answered by the sign-in that creates or changes a file under `.github/workflows`.
+pub const SCOPE: &str = "write:public_key repo workflow";
 
 /// The scope that lets a sign-in list the person's repositories, private ones included.
 pub const LIST_SCOPE: &str = "repo";

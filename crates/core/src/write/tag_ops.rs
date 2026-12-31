@@ -15,7 +15,7 @@ use crate::write::commit_ops::explain;
 use crate::write::history_ops::{refused, revision_arg};
 use crate::write::progress::Progress;
 use crate::write::remote_ops::{
-    NO_PROGRAM_TRANSPORTS, PushRefused, push_remote, run_push, shown_summary,
+    NO_PROGRAM_TRANSPORTS, PushRefused, lacks_workflow_scope, push_remote, run_push, shown_summary,
 };
 use crate::write::{CancelToken, GitCmd, RepoWriter};
 use crate::{CoreError, ErrorKind, Result};
@@ -126,7 +126,10 @@ impl RepoWriter {
             else {
                 return Ok(());
             };
-            let Some((_, summary)) = line.filter(|(flag, _)| flag == "!") else {
+            // A refusal for the `workflow` permission keeps the runner's own sentence.
+            let Some((_, summary)) =
+                line.filter(|(flag, summary)| flag == "!" && !lacks_workflow_scope(flag, summary))
+            else {
                 return Err(err);
             };
             Err(CoreError {

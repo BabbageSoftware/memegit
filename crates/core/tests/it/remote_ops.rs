@@ -1225,6 +1225,49 @@ async fn a_reason_given_only_in_the_status_line_is_shown_in_the_detail() {
     );
 }
 
+/// A server that refuses the push with GitHub's reason for a token without the `workflow`
+/// scope gets our own sentence, with the server's reason kept in the detail only. The
+/// remote's `proc-receive` hook answers `ng` with that reason, which Git prints as
+/// `[remote rejected] (<reason>)`.
+#[tokio::test(flavor = "current_thread")]
+async fn a_push_refused_for_the_workflow_scope_says_to_connect_again() {
+    let remote = remote_with_commit();
+    remote.git(&["config", "receive.procReceiveRefs", "refs/heads"]);
+    let reason = "refusing to allow an OAuth App to create or update workflow \
+                  `.github/workflows/ci.yml` without `workflow` scope";
+    // Reads pkt-lines up to a flush, then answers in pkt-lines.
+    let hook = format!(
+        "#!/bin/sh\n\
+         skip() {{ while :; do len=$(dd bs=1 count=4 2>/dev/null); \
+         [ \"$len\" = 0000 ] && return; dd bs=1 count=$((0x$len - 4)) >/dev/null 2>&1; done; }}\n\
+         pkt() {{ printf '%04x%s\\n' $((${{#1}} + 5)) \"$1\"; }}\n\
+         skip\npkt version=1\nprintf 0000\n\
+         skip\npkt 'ng refs/heads/main {reason}'\nprintf 0000\n"
+    );
+    crate::common::write_executable(&remote.path().join("hooks/proc-receive"), &hook);
+    let local = TestRepo::clone_from(&remote);
+    local.write("n.txt", b"n\n");
+    local.commit("next");
+    let (writer, _) = local.writer();
+    let err = writer
+        .push(None, None, None, None, ignore(), &CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::GitFailed, "{err:?}");
+    assert_eq!(
+        err.message,
+        perseus_core::write::remote_ops::NO_WORKFLOW_SCOPE,
+        "{err:?}"
+    );
+    let detail = err.detail.unwrap();
+    assert!(
+        detail.contains(&format!(
+            "Git's status for refs/heads/main: [remote rejected] ({reason})"
+        )),
+        "{detail}"
+    );
+}
+
 /// Over SSH, whatever the server side writes on the SSH error channel reaches Git's
 /// standard error with no `remote:` prefix. A forged rejection line there, with a hook
 /// refusal as the real outcome, is not a rejection.

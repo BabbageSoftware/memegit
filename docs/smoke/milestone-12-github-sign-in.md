@@ -38,8 +38,9 @@ With a build that has the client id:
   with `Open GitHub`, and `Waiting for GitHub…` with `Cancel`.
 - [ ] 2.4 Click `Copy`; it reads `Copied`. Paste in TextEdit: the code.
 - [ ] 2.5 Click `Open GitHub`: the default browser opens `https://github.com/login/device`.
-- [ ] 2.6 Enter the code and approve. The page asks only for permission to manage public
-  keys (write:public_key). Within a few seconds the dialog closes by itself and the
+- [ ] 2.6 Enter the code and approve. The page asks for permission to manage public keys
+  (write:public_key), to reach repositories (repo) and to update GitHub Action workflows
+  (workflow). Within a few seconds the dialog closes by itself and the
   section reads `Connected as <your login>` with `Disconnect`, and `Generate an SSH key
   and add it to GitHub`.
 - [ ] 2.7 In Keychain Access, search `com.gitperseus.app.github`: one item. In Finder, open
