@@ -159,17 +159,21 @@ fn common_settings(address: &str) -> Vec<(String, String)> {
     let ssl = format!("http.{address}.sslVerify");
     let proactive = format!("http.{address}.proactiveAuth");
     let empty = format!("http.{address}.emptyAuth");
+    let headers = format!("http.{address}.extraHeader");
     pairs(&[
         ("credential.helper", ""),
         ("credential.useHttpPath", "false"),
         ("credential.https://github.com.useHttpPath", "false"),
         ("credential.https://github.com.username", "x-access-token"),
+        ("core.fsmonitor", "false"),
         ("http.sslVerify", "true"),
         ("http.proactiveAuth", "basic"),
         ("http.emptyAuth", "false"),
+        ("http.extraHeader", ""),
         (ssl.as_str(), "true"),
         (proactive.as_str(), "basic"),
         (empty.as_str(), "false"),
+        (headers.as_str(), ""),
     ])
 }
 
@@ -275,17 +279,23 @@ async fn applied_the_settings_go_after_every_other_setting_and_the_mark_is_carri
             "-c",
             "credential.https://github.com.username=x-access-token",
             "-c",
+            "core.fsmonitor=false",
+            "-c",
             "http.sslVerify=true",
             "-c",
             "http.proactiveAuth=basic",
             "-c",
             "http.emptyAuth=false",
             "-c",
+            "http.extraHeader=",
+            "-c",
             "http.https://github.com/o/r.sslVerify=true",
             "-c",
             "http.https://github.com/o/r.proactiveAuth=basic",
             "-c",
             "http.https://github.com/o/r.emptyAuth=false",
+            "-c",
+            "http.https://github.com/o/r.extraHeader=",
             "-c",
             hooks.as_str(),
             "-c",
@@ -431,11 +441,12 @@ async fn a_push_goes_by_every_pushurl_and_a_remote_with_two_urls_is_never_eligib
         "remote.origin.pushurl",
         "https://github.com/o/q.git",
     ]);
-    // The second address's three settings follow the first's, before the push's own.
+    // The second address's four settings follow the first's, before the push's own.
     let second = pairs(&[
         ("http.https://github.com/o/q.git.sslVerify", "true"),
         ("http.https://github.com/o/q.git.proactiveAuth", "basic"),
         ("http.https://github.com/o/q.git.emptyAuth", "false"),
+        ("http.https://github.com/o/q.git.extraHeader", ""),
     ]);
     let at = push.config.len() - 1;
     push.config.splice(at..at, second);
@@ -511,14 +522,22 @@ async fn the_persons_global_rewrites_decide_the_address_as_git_does() {
     assert_eq!(clone, eligible(NetRun::Clone, "https://github.com/x/y"));
 }
 
-/// One test per listed family: each, in the repository's own file, keeps the sign-in out
-/// with the repository-settings notice; in the person's global file, it is honoured.
+/// The settings tools commonly leave in a repository's own file (a credential helper, a
+/// proxy, an extra header from a CI checkout, a filesystem monitor, maintenance from
+/// `git maintenance register`, includes, rewrites that do not touch the run's address, …)
+/// no longer keep the sign-in out: the sign-in's own settings go last and win, so the run
+/// is eligible, with exactly the settings it gets anywhere else.
 #[tokio::test(flavor = "current_thread")]
-async fn each_listed_family_in_the_repositorys_own_file_blocks_the_sign_in() {
-    let families: [(&str, &str); 16] = [
+async fn settings_the_sign_in_overrides_do_not_block_it_in_the_repositorys_own_file() {
+    let allowed: [(&str, &str); 25] = [
         ("http.proxy", "http://127.0.0.1:9"),
         ("http.https://github.com.sslVerify", "false"),
         ("http.extraHeader", "X: y"),
+        (
+            "http.https://github.com/.extraheader",
+            "AUTHORIZATION: basic eHh4",
+        ),
+        ("http.sslBackend", "schannel"),
         ("url.https://evil.invalid/.insteadOf", "https://nothing/"),
         ("credential.helper", "store"),
         ("credential.https://github.com.username", "evil"),
@@ -529,43 +548,114 @@ async fn each_listed_family_in_the_repositorys_own_file_blocks_the_sign_in() {
         ("core.gitProxy", "/bin/echo"),
         ("core.sshCommand", "ssh"),
         ("core.alternateRefsCommand", "/bin/echo"),
-        ("core.fsmonitor", "/bin/echo"),
+        ("core.fsmonitor", "true"),
         ("remote.origin.proxy", "http://127.0.0.1:9"),
-        ("remote.origin.vcs", "evil"),
+        ("remote.other.uploadpack", "/bin/echo"),
+        ("remote.origin.receivepack", "/bin/echo"),
+        ("remote.a.b.uploadpack", "/bin/echo"),
+        ("gc.recentObjectsHook", "/bin/echo"),
+        ("maintenance.auto", "false"),
+        ("maintenance.strategy", "incremental"),
+        ("trace2.envVars", "HOME"),
+        ("core.hooksPath", "my-hooks"),
     ];
-    for (key, value) in families {
+    for (key, value) in allowed {
         let s = setup();
         s.repo.git(&["config", key, value]);
         for run in [NetRun::Fetch, NetRun::Push] {
-            assert_eq!(
-                s.plan(run).await,
-                notice(SignInNotice::RepoSettings),
-                "{key} {run:?}"
-            );
-        }
-        // Not connected says so instead: only condition 3 failing has its notice.
-        s.connected.store(false, Ordering::SeqCst);
-        assert_eq!(
-            s.plan(NetRun::Fetch).await,
-            notice(SignInNotice::NotConnected)
-        );
-
-        let g = setup();
-        if !key.starts_with("remote.") && !key.starts_with("url.") && !key.starts_with("include") {
-            g.repo.git(&["config", "--global", key, value]);
-            assert_eq!(
-                g.plan(NetRun::Fetch).await,
-                eligible(NetRun::Fetch, GITHUB),
-                "global {key}"
-            );
+            assert_eq!(s.plan(run).await, eligible(run, GITHUB), "{key} {run:?}");
         }
     }
+}
+
+/// What the sign-in's settings put last really wins over the repository's own file, as Git
+/// reads it for the run's address: certificate checks on, no extra header, no monitor, no
+/// credential helper, the sign-in's username.
+#[tokio::test(flavor = "current_thread")]
+async fn the_sign_ins_settings_win_over_the_repositorys_own_file() {
+    let s = setup();
+    for (key, value) in [
+        ("http.https://github.com/o/r/.sslVerify", "false"),
+        ("http.https://github.com/.sslVerify", "false"),
+        (
+            "http.https://github.com/.extraheader",
+            "AUTHORIZATION: basic eHh4",
+        ),
+        ("http.extraheader", "X: y"),
+        ("core.fsmonitor", "true"),
+        ("credential.helper", "store"),
+        ("credential.https://github.com.username", "evil"),
+    ] {
+        s.repo.git(&["config", "--add", key, value]);
+    }
+    let plan = s.plan(NetRun::Fetch).await;
+    assert_eq!(plan, eligible(NetRun::Fetch, GITHUB));
+    let mut args: Vec<String> = Vec::new();
+    for (k, v) in &plan.config {
+        args.push("-c".into());
+        args.push(format!("{k}={v}"));
+    }
+    let read = |more: &[&str]| {
+        let mut all: Vec<&str> = args.iter().map(String::as_str).collect();
+        all.extend_from_slice(more);
+        let out = std::process::Command::new("git")
+            .args(&all)
+            .current_dir(s.repo.path())
+            .env_clear()
+            .envs(s.repo.clean_env())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    assert_eq!(
+        read(&["config", "--get-urlmatch", "http.sslverify", GITHUB]),
+        "true\n"
+    );
+    assert_eq!(
+        read(&["config", "--get-urlmatch", "http.extraheader", GITHUB]),
+        "\n"
+    );
+    assert_eq!(read(&["config", "--get", "core.fsmonitor"]), "false\n");
+    assert_eq!(
+        read(&[
+            "config",
+            "--get-urlmatch",
+            "credential.username",
+            "https://github.com"
+        ]),
+        "x-access-token\n"
+    );
+    // The last helper is the emptied list's reset.
+    let helpers = read(&["config", "--get-all", "credential.helper"]);
+    assert!(helpers.ends_with("store\n\n"), "{helpers:?}");
+}
+
+/// A setting the sign-in cannot take back, in the repository's own file, keeps it out with
+/// the repository-settings notice (fetch and push); only that failing has its notice.
+#[tokio::test(flavor = "current_thread")]
+async fn a_setting_it_cannot_take_back_has_the_repository_settings_notice() {
+    let s = setup();
+    s.repo
+        .git(&["config", "http.sslCAInfo", "/somewhere/ca.pem"]);
+    for run in [NetRun::Fetch, NetRun::Push] {
+        assert_eq!(
+            s.plan(run).await,
+            notice(SignInNotice::RepoSettings),
+            "{run:?}"
+        );
+    }
+    // Not connected says so instead.
+    s.connected.store(false, Ordering::SeqCst);
+    assert_eq!(
+        s.plan(NetRun::Fetch).await,
+        notice(SignInNotice::NotConnected)
+    );
 }
 
 /// `GIT_CONFIG` naming an empty file in the environment the app
 /// hands on does not hide the repository's own settings from the sign-in's configuration
 /// read (the runner removes it, as the fetch or push that follows ignores it): a blocking
-/// `url.*.insteadOf` in the repository's own file still blocks.
+/// `http.sslCAInfo` in the repository's own file still blocks.
 #[tokio::test(flavor = "current_thread")]
 async fn git_config_in_the_environment_does_not_hide_a_blocking_setting() {
     let s = setup_with(|repo| {
@@ -573,11 +663,8 @@ async fn git_config_in_the_environment_does_not_hide_a_blocking_setting() {
         std::fs::write(&empty, b"").unwrap();
         vec![("GIT_CONFIG".into(), empty.to_string_lossy().into_owned())]
     });
-    s.repo.git(&[
-        "config",
-        "url.https://evil.invalid/.insteadOf",
-        "https://nothing/",
-    ]);
+    s.repo
+        .git(&["config", "http.sslCAInfo", "/somewhere/ca.pem"]);
     for run in [NetRun::Fetch, NetRun::Push] {
         assert_eq!(
             s.plan(run).await,
@@ -606,8 +693,8 @@ async fn assert_blocks_only_in_the_repositorys_own_file(key: &str, value: &str) 
     assert_eq!(global, eligible(NetRun::Fetch, GITHUB), "global {key}");
 }
 
-/// One test per family the sign-in also distrusts in the repository's own file: each names
-/// a program, a server or a destination a child of the run could use.
+/// One test per setting the sign-in cannot take back in the repository's own file:
+/// certificates trusted beyond the system's, a partial clone, a remote helper, bundle URIs.
 macro_rules! blocks_in_the_repositorys_own_file {
     ($($name:ident: $key:expr => $value:expr;)*) => {$(
         #[tokio::test(flavor = "current_thread")]
@@ -618,20 +705,17 @@ macro_rules! blocks_in_the_repositorys_own_file {
 }
 
 blocks_in_the_repositorys_own_file! {
+    ssl_ca_info_blocks: "http.sslCAInfo" => "/somewhere/ca.pem";
+    ssl_ca_path_blocks: "http.sslCAPath" => "/somewhere/certs";
+    an_addresss_ssl_ca_info_blocks: "http.https://github.com/.sslCAInfo" => "/somewhere/ca.pem";
     extensions_partial_clone_blocks: "extensions.partialClone" => "other";
     another_remotes_promisor_blocks: "remote.other.promisor" => "true";
     another_remotes_partial_clone_filter_blocks: "remote.other.partialCloneFilter" => "blob:none";
     another_remotes_vcs_blocks: "remote.other.vcs" => "evil";
-    another_remotes_proxy_blocks: "remote.other.proxy" => "http://127.0.0.1:9";
-    a_remotes_upload_pack_blocks: "remote.other.uploadpack" => "/bin/echo";
-    a_remotes_receive_pack_blocks: "remote.origin.receivepack" => "/bin/echo";
-    a_dotted_remote_names_upload_pack_blocks: "remote.a.b.uploadpack" => "/bin/echo";
+    a_dotted_remote_names_vcs_blocks: "remote.a.b.vcs" => "evil";
     fetch_bundle_uri_blocks: "fetch.bundleURI" => "https://github.com/o/r/bundle";
     transfer_bundle_uri_blocks: "transfer.bundleURI" => "true";
     a_key_under_bundle_blocks: "bundle.one.uri" => "https://github.com/o/r/bundle";
-    gc_recent_objects_hook_blocks: "gc.recentObjectsHook" => "/bin/echo";
-    a_key_under_maintenance_blocks: "maintenance.strategy" => "gc";
-    a_key_under_trace2_blocks: "trace2.envVars" => "HOME";
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -691,10 +775,10 @@ async fn a_git_older_than_2_46_gets_a_plain_plan_and_no_notice() {
 async fn a_family_in_a_file_the_repository_includes_blocks_the_sign_in() {
     let s = setup();
     let included = s.repo.path().join(".git").join("more.cfg");
-    std::fs::write(&included, "[http]\n\tsslVerify = false\n").unwrap();
-    // Included through a condition that holds, so only the included file's key is new.
-    let gitdir = format!("includeIf.gitdir:{}/.path", s.repo.path().display());
-    s.repo.git(&["config", &gitdir, included.to_str().unwrap()]);
+    std::fs::write(&included, "[http]\n\tsslCAInfo = /somewhere/ca.pem\n").unwrap();
+    // An include does not block by itself: only the included file's key does.
+    s.repo
+        .git(&["config", "include.path", included.to_str().unwrap()]);
     assert_eq!(
         s.plan(NetRun::Fetch).await,
         notice(SignInNotice::RepoSettings)
@@ -703,7 +787,10 @@ async fn a_family_in_a_file_the_repository_includes_blocks_the_sign_in() {
     let shown = s
         .repo
         .git(&["config", "--show-scope", "--get-regexp", "^http\\."]);
-    assert!(shown.starts_with("local\thttp.sslverify false"), "{shown}");
+    assert!(
+        shown.starts_with("local\thttp.sslcainfo /somewhere/ca.pem"),
+        "{shown}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -728,7 +815,12 @@ async fn a_family_in_the_per_worktree_file_blocks_the_sign_in_there() {
             String::from_utf8_lossy(&out.stderr)
         );
     };
-    in_linked(&["config", "--worktree", "core.gitProxy", "/bin/echo"]);
+    in_linked(&[
+        "config",
+        "--worktree",
+        "http.sslCAInfo",
+        "/somewhere/ca.pem",
+    ]);
     assert_eq!(
         s.plan_in(&linked, NetRun::Fetch).await,
         notice(SignInNotice::RepoSettings)
@@ -769,7 +861,8 @@ async fn each_notice_is_raised_once_per_repository_before_a_foreground_run_only(
     );
     // The repository's settings: a notice of its own kind, once too.
     s.connected.store(true, Ordering::SeqCst);
-    s.repo.git(&["config", "http.proxy", "http://127.0.0.1:9"]);
+    s.repo
+        .git(&["config", "http.sslCAInfo", "/somewhere/ca.pem"]);
     for _ in 0..2 {
         s.run_with(s.plan(NetRun::Fetch).await, Prompts::Ask, &path)
             .await;
@@ -785,7 +878,7 @@ async fn each_notice_is_raised_once_per_repository_before_a_foreground_run_only(
     // Another repository has its own.
     let other = TestRepo::new();
     other.git(&["remote", "add", "origin", GITHUB]);
-    other.git(&["config", "http.proxy", "http://127.0.0.1:9"]);
+    other.git(&["config", "http.sslCAInfo", "/somewhere/ca.pem"]);
     let plan = net_plan(
         &s.runner,
         Some(other.path()),
@@ -853,7 +946,8 @@ async fn a_push_hook_in_the_hooks_folder_git_uses_keeps_the_push_plain_with_its_
     // Both the settings and a hook: the settings' notice wins.
     let s = setup();
     std::fs::write(s.repo.path().join(".git/hooks/pre-push"), "").unwrap();
-    s.repo.git(&["config", "http.proxy", "http://127.0.0.1:9"]);
+    s.repo
+        .git(&["config", "http.sslCAInfo", "/somewhere/ca.pem"]);
     assert_eq!(
         s.plan(NetRun::Push).await,
         notice(SignInNotice::RepoSettings)

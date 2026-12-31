@@ -25,7 +25,7 @@ them with `xcode-select --install`, or install Xcode.
 With rustup, the first `cargo` command in the checkout installs that toolchain.
 
 The workspace (root `Cargo.toml`) uses `resolver = "3"` and `edition = "2024"`. Its members are
-`src-tauri` and `crates/*`. Every crate has `version = "0.2.2"`, `license = "MIT"` and
+`src-tauri` and `crates/*`. Every crate has `version = "0.2.5"`, `license = "MIT"` and
 `publish = false`. The licence text is `LICENSE` at the repository root.
 
 The shared dependencies, as `[workspace.dependencies]` in the root `Cargo.toml` pins them (it also

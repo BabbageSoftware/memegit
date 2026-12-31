@@ -581,8 +581,9 @@ Auto fetch runs fetch all so that nobody notices it until it has something to sa
 a step. No question reaches the person: its prompts are refused (`Prompts::Refuse`), and a
 fetch the GitHub sign-in answers is answered by the prompt hub alone. It starts only when no
 write holds or waits for the turn, and a write that asks stops it. A remote still fetching
-after `LIMIT` (30 seconds) is stopped and fails. It leaves a log line only when a fetch
-changed a reference or failed, marked automatic.
+after `LIMIT` (5 minutes), or one that prints nothing for `SILENCE_LIMIT` (30 seconds), is
+stopped and fails; a fetch that keeps printing its progress is let finish. It leaves a log
+line only when a fetch changed a reference or failed, marked automatic.
 
 ### `clone_url`
 

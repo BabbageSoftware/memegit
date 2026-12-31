@@ -16,8 +16,9 @@
 //!   before it, unless that line was another remote's. Every failure has its line, one that happens before `git fetch` runs
 //!   included. One remote failing does not stop the others; the outcome is the first
 //!   failure, else a change, else no change.
-//! - It never runs for long: a remote's fetch still running after [`LIMIT`] is stopped and
-//!   fails.
+//! - It never hangs: a remote's fetch that prints nothing for [`SILENCE_LIMIT`] is stopped
+//!   and fails, and so is one still running after [`LIMIT`]. A fetch that keeps printing
+//!   (Git's progress) is let finish, however long its download takes, up to [`LIMIT`].
 //! - It starts few processes: none for a repository whose configuration names no remote,
 //!   else `git remote`, and per remote the runner's `core.sshCommand` probe and `git
 //!   fetch`.
@@ -40,10 +41,44 @@ use crate::write::runner::{Prompts, epoch_ms};
 use crate::write::{CancelToken, GitCmd, RepoWriter, WriteTurn};
 use crate::{CoreError, ErrorKind, Result};
 
-/// How long a background fetch's `git fetch` may run before it is stopped; it then counts
-/// as a failure, in Git's last words or, when Git said nothing, `The remote did not
-/// answer within 30 seconds.`
-pub const LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a background fetch's `git fetch` may print nothing before it is stopped; it then
+/// counts as a failure, in Git's last words or, when Git said nothing, `The remote did not
+/// answer within 30 seconds.` Git prints its progress at least once a second while it
+/// downloads, so only a fetch that is stuck (no answer, a helper waiting on a prompt
+/// nobody sees) stays silent this long.
+pub const SILENCE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long a background fetch's `git fetch` may run at most, printing or not; it then
+/// counts as a failure, in Git's last words or `The fetch did not finish within 5
+/// minutes.`
+pub const LIMIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// Why a background fetch's `git fetch` was stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    /// It printed nothing for [`SILENCE_LIMIT`].
+    Silent,
+    /// It ran for [`LIMIT`].
+    TooLong,
+}
+
+/// Whether a fetch started at `started`, which last printed at `heard`, is to be stopped
+/// at `now`, and else when to look again (the earlier of its two limits).
+fn stop_at(
+    started: tokio::time::Instant,
+    heard: tokio::time::Instant,
+    now: tokio::time::Instant,
+) -> std::result::Result<tokio::time::Instant, Stop> {
+    let too_long = started + LIMIT;
+    let silent = heard.max(started) + SILENCE_LIMIT;
+    if now >= too_long {
+        Err(Stop::TooLong)
+    } else if now >= silent {
+        Err(Stop::Silent)
+    } else {
+        Ok(silent.min(too_long))
+    }
+}
 
 /// How a background fetch ended.
 #[derive(Debug)]
@@ -60,7 +95,7 @@ pub enum BackgroundFetch {
         /// several remotes, the last such one.
         log_entry: u64,
     },
-    /// The fetch failed, or ran past [`LIMIT`]; the error is redacted and carries its
+    /// The fetch failed, or was stopped at [`SILENCE_LIMIT`] or [`LIMIT`]; the error is redacted and carries its
     /// operation log line.
     Failed(CoreError),
     /// Stopped: a write asked for the turn, or the caller's token fired. Nothing was
@@ -244,7 +279,9 @@ async fn fetch_one_in(
     let cancel = turn.cancel().clone();
     let started_ms = epoch_ms();
     let clock = Instant::now();
-    let deadline = tokio::time::Instant::now() + LIMIT;
+    let started = tokio::time::Instant::now();
+    // When Git last printed a line: a fetch that keeps printing is let run.
+    let last_heard = Arc::new(Mutex::new(started));
     let mut args: Vec<String> = NO_PROGRAM_TRANSPORTS
         .iter()
         .map(|a| a.to_string())
@@ -296,7 +333,9 @@ async fn fetch_one_in(
     cmd.ok_codes = (0..=255).collect();
     cmd.on_stderr_line = Some({
         let heard = heard.clone();
+        let last_heard = last_heard.clone();
         Box::new(move |line: &str| {
+            *last_heard.lock().unwrap_or_else(|e| e.into_inner()) = tokio::time::Instant::now();
             let mut heard = heard.lock().unwrap_or_else(|e| e.into_inner());
             heard.push_back(line.to_string());
             if heard.len() > HEARD_LINES {
@@ -308,24 +347,34 @@ async fn fetch_one_in(
     let stop = CancelToken::new();
     let run = turn.run_as(cmd, PromptOperation::Fetch, None, &stop);
     tokio::pin!(run);
-    let mut timed_out = false;
-    let result = tokio::select! {
-        result = &mut run => result,
-        _ = cancel.cancelled() => {
-            stop.cancel();
-            (&mut run).await
-        }
-        _ = tokio::time::sleep_until(deadline) => {
-            timed_out = true;
-            stop.cancel();
-            (&mut run).await
+    let mut stopped = None;
+    let result = loop {
+        let heard_at = *last_heard.lock().unwrap_or_else(|e| e.into_inner());
+        let wake = match stop_at(started, heard_at, tokio::time::Instant::now()) {
+            Ok(wake) => wake,
+            Err(why) => {
+                stopped = Some(why);
+                stop.cancel();
+                break (&mut run).await;
+            }
+        };
+        tokio::select! {
+            result = &mut run => break result,
+            _ = cancel.cancelled() => {
+                stop.cancel();
+                break (&mut run).await;
+            }
+            // Looked at again: Git may have printed meanwhile.
+            _ = tokio::time::sleep_until(wake) => {}
         }
     };
-    if timed_out && !cancel.is_cancelled() {
+    if let Some(why) = stopped
+        && !cancel.is_cancelled()
+    {
         let heard = heard.lock().unwrap_or_else(|e| e.into_inner());
-        let (words, _) = stopped_at_limit(sign_in, &heard, 0);
+        let (words, _) = stopped_at_limit(why, sign_in, &heard, 0);
         let entry = log(&args, None, &words);
-        let (_, err) = stopped_at_limit(sign_in, &heard, entry);
+        let (_, err) = stopped_at_limit(why, sign_in, &heard, entry);
         return (BackgroundFetch::Failed(err), None);
     }
     let out = match result {
@@ -356,14 +405,19 @@ async fn fetch_one_in(
     }
 }
 
-/// How many of Git's last output lines a fetch stopped at [`LIMIT`] is told with.
+/// How many of Git's last output lines a stopped fetch is told with.
 const HEARD_LINES: usize = 20;
 
-/// A fetch stopped at [`LIMIT`], having heard Git's last lines `heard` (redacted): the
-/// words its log line `entry` keeps (Git's lines, else [`timed_out_words`]), and its
-/// error. A sign-in run's error is the app's sentence alone, with nothing of Git's;
-/// any other carries the logged words as its detail.
-fn stopped_at_limit(sign_in: bool, heard: &VecDeque<String>, entry: u64) -> (String, CoreError) {
+/// A fetch stopped for `why`, having heard Git's last lines `heard` (redacted): the words
+/// its log line `entry` keeps (Git's lines, else [`timed_out_words`]), and its error. A
+/// sign-in run's error is the app's sentence alone, with nothing of Git's; any other
+/// carries the logged words as its detail.
+fn stopped_at_limit(
+    why: Stop,
+    sign_in: bool,
+    heard: &VecDeque<String>,
+    entry: u64,
+) -> (String, CoreError) {
     let said = heard
         .iter()
         .map(|l| l.trim_end())
@@ -371,13 +425,13 @@ fn stopped_at_limit(sign_in: bool, heard: &VecDeque<String>, entry: u64) -> (Str
         .collect::<Vec<_>>()
         .join("\n");
     let words = if said.is_empty() {
-        timed_out_words()
+        timed_out_words(why)
     } else {
         said
     };
     let err = CoreError {
         kind: ErrorKind::GitFailed,
-        message: timed_out_words(),
+        message: timed_out_words(why),
         detail: (!sign_in).then(|| words.clone()),
         log_entry: Some(entry),
         access: None,
@@ -385,12 +439,18 @@ fn stopped_at_limit(sign_in: bool, heard: &VecDeque<String>, entry: u64) -> (Str
     (words, err)
 }
 
-/// Why a fetch stopped at [`LIMIT`] failed, when Git printed nothing.
-fn timed_out_words() -> String {
-    format!(
-        "The remote did not answer within {} seconds.",
-        LIMIT.as_secs()
-    )
+/// Why a fetch stopped for `why` failed, as the app says it.
+fn timed_out_words(why: Stop) -> String {
+    match why {
+        Stop::Silent => format!(
+            "The remote did not answer within {} seconds.",
+            SILENCE_LIMIT.as_secs()
+        ),
+        Stop::TooLong => format!(
+            "The fetch did not finish within {} minutes.",
+            LIMIT.as_secs() / 60
+        ),
+    }
 }
 
 /// The remotes to fetch: the names `git remote` lists (run unlogged) that may reach Git
@@ -465,18 +525,62 @@ mod tests {
         let heard: VecDeque<String> = ["remote: Counting objects", "fatal: x"]
             .map(String::from)
             .into();
-        let (logged, err) = stopped_at_limit(true, &heard, 7);
+        let (logged, err) = stopped_at_limit(Stop::Silent, true, &heard, 7);
         assert_eq!(logged, "remote: Counting objects\nfatal: x");
-        assert_eq!(err.message, timed_out_words());
+        assert_eq!(err.message, timed_out_words(Stop::Silent));
         assert_eq!(err.detail, None);
         assert_eq!(err.log_entry, Some(7));
-        let (_, err) = stopped_at_limit(false, &heard, 7);
+        let (_, err) = stopped_at_limit(Stop::Silent, false, &heard, 7);
         assert_eq!(
             err.detail.as_deref(),
             Some("remote: Counting objects\nfatal: x")
         );
-        let (logged, err) = stopped_at_limit(false, &VecDeque::new(), 7);
-        assert_eq!(logged, timed_out_words());
-        assert_eq!(err.detail, Some(timed_out_words()));
+        let (logged, err) = stopped_at_limit(Stop::Silent, false, &VecDeque::new(), 7);
+        assert_eq!(logged, timed_out_words(Stop::Silent));
+        assert_eq!(err.detail, Some(timed_out_words(Stop::Silent)));
+    }
+
+    /// The two stops say why, in the app's words.
+    #[test]
+    fn each_stop_has_its_sentence() {
+        assert_eq!(
+            timed_out_words(Stop::Silent),
+            "The remote did not answer within 30 seconds."
+        );
+        assert_eq!(
+            timed_out_words(Stop::TooLong),
+            "The fetch did not finish within 5 minutes."
+        );
+        let (_, err) = stopped_at_limit(Stop::TooLong, true, &VecDeque::new(), 1);
+        assert_eq!(err.message, "The fetch did not finish within 5 minutes.");
+    }
+
+    /// A fetch that keeps printing is let run past the silence limit, up to the overall
+    /// limit; one that goes quiet is stopped once it has been quiet for the silence limit.
+    #[test]
+    fn a_fetch_is_stopped_by_silence_or_by_the_overall_limit() {
+        let start = tokio::time::Instant::now();
+        let secs = std::time::Duration::from_secs;
+        // Nothing heard yet: looked at again when the silence limit is reached.
+        assert_eq!(stop_at(start, start, start), Ok(start + SILENCE_LIMIT));
+        assert_eq!(
+            stop_at(start, start, start + secs(29)),
+            Ok(start + SILENCE_LIMIT)
+        );
+        assert_eq!(stop_at(start, start, start + secs(30)), Err(Stop::Silent));
+        // Heard at 25 s: still running at 50 s, stopped at 55 s.
+        let heard = start + secs(25);
+        assert_eq!(
+            stop_at(start, heard, start + secs(50)),
+            Ok(heard + SILENCE_LIMIT)
+        );
+        assert_eq!(stop_at(start, heard, start + secs(55)), Err(Stop::Silent));
+        // Printing all along: stopped at the overall limit, and woken for it.
+        let heard = start + LIMIT - secs(1);
+        assert_eq!(
+            stop_at(start, heard, start + LIMIT - secs(1)),
+            Ok(start + LIMIT)
+        );
+        assert_eq!(stop_at(start, heard, start + LIMIT), Err(Stop::TooLong));
     }
 }

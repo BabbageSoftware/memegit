@@ -139,7 +139,8 @@ GitPerseus fetches the repository of the active tab in the background.
   hidden, is stopped; that does not count as a failure.
 - It shows no progress and disables no button.
 - A fetch by hand (Fetch, Fetch all, Pull, Push) restarts the interval.
-- A background fetch still running after 30 seconds is stopped and counts as failed.
+- A background fetch that shows no progress for 30 seconds, or is still running after 5
+  minutes, is stopped and counts as failed. One that is still downloading is let finish.
 
 The setting's help says: `0 turns it off. A background fetch never asks for a password and never
 interrupts what you are doing.`
@@ -262,4 +263,6 @@ ends.
   A sign-in made before GitPerseus asked for that permission does not have it; a new one does.
   If you push with a token or password of your own, give it the `workflow` permission on GitHub.
 - `The remote did not answer within 30 seconds.`
-  A background fetch timed out; it is tried again later.
+  A background fetch heard nothing from the remote for 30 seconds; it is tried again later.
+- `The fetch did not finish within 5 minutes.`
+  A background fetch was still running after 5 minutes; it is tried again later.
