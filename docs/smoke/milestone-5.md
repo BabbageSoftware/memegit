@@ -149,8 +149,8 @@ Use a password or token that you can revoke afterwards.
    there, and push. The remote is now ahead of your GitPerseus tab.
 2. [ ] In the GitPerseus tab, make a different commit and click **Push**. A notice says
    "Pushing main in <repo> was refused." with the remote's reason, and has a
-   **Force push…** button. Switch to another tab and back: the notice is still
-   there.
+   **Force push…** button. A confirmation also opens by itself; click **Cancel**.
+   Switch to another tab and back: the notice is still there.
 3. [ ] Press **Force push…**. A confirmation opens, titled "Force push main to
    origin/main?". Its text quotes the rejection and names
    `git push --force-with-lease`. It says what the push overwrites on the remote
@@ -161,11 +161,12 @@ Use a password or token that you can revoke afterwards.
    `git -C <tab's folder> fetch`. The confirmation closes by itself, because
    `origin/main` moved.
 5. [ ] Press **Force push…** again, look at `origin/main` in the graph (the
-   confirmation now names its new short id), and confirm with **Force push**. The
+   confirmation now names its new short id), and confirm with **Force push**. A last
+   confirmation asks "Replace origin/main for good?"; confirm with **Yes, force push**. The
    notice goes, and the remote's `main` is now your commit.
 6. [ ] Push from the Terminal clone again (with `--force`) so the remote moves.
-   Without fetching, push from GitPerseus and press **Force push…** on the new notice,
-   then confirm it. The push fails with "is no longer at …, the commit you
+   Without fetching, push from GitPerseus: the confirmation opens by itself. Confirm it
+   and the last question. The push fails with "is no longer at …, the commit you
    confirmed". No second force is offered for that failure.
 7. [ ] If you can install a server-side hook or branch protection that refuses
    pushes, do it. Push from GitPerseus. The failure is shown as a notice, and no force is

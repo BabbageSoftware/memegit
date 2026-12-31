@@ -58,8 +58,10 @@ See [Branches](branches.md) to set one.
 
 ### Push
 
-**Push** pushes the current branch to its upstream.
+**Push** pushes the current branch to its upstream, when the upstream is a remote branch with the
+branch's own name.
 Its tip says, for example, `Push main to origin/main`.
+Otherwise the push asks where; see [Choose where a push goes](#choose-where-a-push-goes).
 
 - A push follows the branch's upstream, never the active remote.
 - A push never sends tags.
@@ -76,14 +78,23 @@ The palette has `Pull a branch…` and `Push a branch…`.
   Nothing is checked out: your files, HEAD and the staged changes are not touched.
   Its tip says `(fast-forward only)`.
 - `Pull NAME` is disabled on a branch checked out in another worktree.
-- `Push NAME` pushes that branch to its upstream, whether or not it is checked out.
+- `Push NAME` pushes that branch to its upstream, whether or not it is checked out, by the same
+  rule as **Push**: at once only to a remote branch with the branch's own name.
 
 You can also drag a local branch onto a remote branch: the menu offers `Push LOCAL to
 REMOTE/NAME`, with the tip `Its upstream stays as it is`.
 
-## The first push of a branch
+## Choose where a push goes
 
-When a branch has no upstream on a remote, the push asks where it goes.
+The push asks where it goes when the branch's upstream is not a remote branch with the branch's
+own name:
+
+- the branch has no upstream;
+- its upstream is another local branch;
+- its upstream is a remote branch with another name, for example `feature/x` with the upstream
+  `origin/main`.
+
+The app never pushes to a branch with another name without asking.
 The entry then reads `Push NAME…`, and its tip `Push NAME… (choose where)`.
 
 1. The dialog `Push NAME` opens, even when there is one remote.
@@ -99,6 +110,10 @@ What happens next depends on the branch's upstream:
   at once.
 - A branch whose upstream is another local branch keeps that upstream.
   The push asks where again each time.
+- A branch whose upstream is a remote branch with another name is told so under the fields:
+  `NAME's upstream is REMOTE/OTHER, a branch with another name. Pushing makes the branch chosen
+  here its upstream.`
+  To push to that upstream after all, press `Use REMOTE/OTHER`: it fills in both fields.
 
 A branch with no commits yet has nothing to push; the app says so at once.
 
@@ -178,28 +193,39 @@ has commits that this branch does not have. Pull first, or force push with a lea
 
 Usually, pull first, then push again.
 
+When the refused repository's tab is the one shown, the app asks at once whether to force the
+push.
+When another tab is shown, only the notice appears; press **Force push…** on it to be asked.
+The notice keeps its button until the forced push is sent, so you can always come back to the
+question.
+
 To replace the remote branch with yours:
 
-1. Press **Force push…** on the notice.
-   Nothing is forced until you confirm.
-2. The confirmation `Force push main to origin/main?` explains that `Force pushing runs git push
-   --force-with-lease.`
+1. The confirmation `Force push main to origin/main?` opens by itself, or when you press **Force
+   push…** on the notice.
+   Nothing is forced until you have answered two questions.
+2. It explains that `Force pushing runs git push --force-with-lease.`
    Commits on the remote branch that your branch does not contain are removed from it, including
    commits other people pushed there.
 3. It also names the lease: the push goes ahead only if the remote branch is still at the commit
    your copy shows.
    If anyone has pushed since, the push is refused and nothing is overwritten.
 4. Press **Force push**, or **Cancel**.
+5. A last confirmation asks `Replace origin/main for good?`.
+   It says that the commits the push removes are removed for everyone, and that the app cannot
+   undo a push.
+6. Press **Yes, force push** to send the forced push, or **Cancel**.
 
+**Cancel** or Escape at either question sends nothing, and the notice keeps its button.
 The app never forces a push any other way.
-If the branch or its remote branch moves while the confirmation is open, it is withdrawn, and a
-notice says `The remote branch moved. Push again to see what a forced push does now.`
+If the branch or its remote branch moves while either confirmation is open, it is withdrawn, and
+a notice says `The remote branch moved. Push again to see what a forced push does now.`
 
-While another change of the repository runs, **Force push…** asks nothing: a notice says
-"Wait for “<name>” to finish.", and the refused push's notice keeps its button.
-If a change starts while the confirmation is open, **Force push** waits, with that reason, until
-it ends.
-The notice goes once the forced push is sent.
+While another change of the repository runs, nothing opens by itself, and **Force push…** asks
+nothing: a notice says "Wait for “<name>” to finish.", and the refused push's notice keeps its
+button.
+If a change starts while a confirmation is open, its button waits, with that reason, until it
+ends.
 
 ## If something goes wrong
 

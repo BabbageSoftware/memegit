@@ -105,8 +105,9 @@ cd ../bpp-theirs && git commit -q --allow-empty -m "Feat two" && git push -q ori
 1. [ ] **Rejected.** With `feat` diverged from section 3, step 3, choose `Push feat`. A notice reads
    `Pushing feat was refused. The push was refused: origin/feat has commits that this branch does not have. …`
    with a `Force push…` button. `HEAD` is still `main`.
-2. [ ] **The confirmation names it.** Press `Force push…`: the confirmation is titled
-   `Force push feat to origin/feat?` and names `--force-with-lease`. Press `Cancel`.
+2. [ ] **The confirmation names it.** It opens by itself (press `Force push…` if it does
+   not): the confirmation is titled `Force push feat to origin/feat?` and names
+   `--force-with-lease`. Press `Cancel`.
 3. [ ] **Withdrawn when the branch moves.** In Terminal: `git branch -f feat origin/feat`.
    The notice's offer goes away (or pressing it asks nothing).
 
