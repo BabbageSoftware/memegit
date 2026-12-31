@@ -160,7 +160,7 @@ export function refMenuEntries(bench: Workbench, target: RefTarget, busy: string
   const newBranch = w({
     id: "ref.branch",
     label: `New branch from ${name}…`,
-    preview: "BranchCreateSwitch",
+    preview: "BranchCreateSwitchNoTrack",
     run: () => bench.openDialog({ kind: "CreateBranch", start: full, startLabel: name }),
   });
   const bringIn: Action[] = unborn
@@ -591,7 +591,7 @@ export function refPickers(ws: WorkspaceContext, busy: string | null): RefPicker
       ...picker("ref.push", "Push a branch…", "Push: choose a branch", "Push", (t) => t.kind === "Local"),
       disabled: remoteDisabled(bench.refs(), busy),
     },
-    picker("ref.branch", "New branch from…", "New branch from: choose a reference", "BranchCreateSwitch", (t) => t.kind !== "Stash" && t.kind !== "RemoteRepo" && t.kind !== "Worktree"),
+    picker("ref.branch", "New branch from…", "New branch from: choose a reference", "BranchCreateSwitchNoTrack", (t) => t.kind !== "Stash" && t.kind !== "RemoteRepo" && t.kind !== "Worktree"),
     picker("ref.rename", "Rename a branch…", "Rename: choose a branch", "BranchRename", (t) => t.kind === "Local"),
     picker("ref.delete", "Delete a branch…", "Delete: choose a branch", "BranchDelete", (t) => t.kind === "Local" && !isCurrent(t), true),
     ...(flowReady

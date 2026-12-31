@@ -26,7 +26,7 @@ import { readPullMode, resetPullModeForTests } from "../settings/pullMode";
 import { DeleteRemoteBranchDialog } from "./DeleteRemoteBranchDialog";
 import { pullsRemote } from "./upstream";
 import { cancelOp, remoteOps, resetOpsForTests } from "./ops";
-import { pushOrAsk } from "./push";
+import { asksWhere, pushOrAsk, pushPlan } from "./push";
 import { NAME_NOT_SHOWN, PushDialog } from "./PushDialog";
 import { Toolbar } from "./Toolbar";
 import { UpstreamDialog } from "./UpstreamDialog";
@@ -139,9 +139,36 @@ describe("Push", () => {
     expect(notices.notifyError).not.toHaveBeenCalled();
   });
 
-  test("an upstream on another remote, under another name, is where it goes", () => {
+  test("an upstream on a remote under another name is not pushed to unasked: Push asks where", async () => {
     const [, , push] = toolbarActions(bench, on("side"), "alpha", null);
-    expect(push.title).toBe("Push side to fork/trunk");
+    expect(push.title).toBe("Push side… (choose where)");
+    // The dialog will make the branch chosen the upstream.
+    expect(push.preview).toBe("PushSetUpstream");
+    expect(push.command).toBeNull();
+    refsNow = on("side");
+    await act(async () => push.run());
+    expect(opened).toEqual([{ kind: "Push", branch: null, local: "side", label: "alpha" }]);
+    expect(commands.pushBranch).not.toHaveBeenCalled();
+  });
+
+  test("pushPlan: at once only to an upstream on a remote under the branch's own name; every other case asks, and says which", () => {
+    expect(pushPlan(REFS, "main")).toEqual({ kind: "Upstream", local: "main", remote: "origin", branch: "main" });
+    expect(pushPlan(REFS, "x")).toEqual({ kind: "Upstream", local: "x", remote: "origin", branch: "x" });
+    // No upstream.
+    expect(pushPlan(REFS, "feat")).toEqual({ kind: "Ask", local: "feat", keeps: false, elsewhere: null });
+    // A local branch as upstream, kept.
+    expect(pushPlan(REFS, "dev")).toEqual({ kind: "Ask", local: "dev", keeps: true, elsewhere: null });
+    // On a remote under another name: carried in the plan.
+    expect(pushPlan(REFS, "side")).toEqual({ kind: "Ask", local: "side", keeps: false, elsewhere: { remote: "fork", branch: "trunk" } });
+    // The same name on another remote than the active one still pushes at once.
+    const onFork: Refs_Serialize = {
+      ...REFS,
+      locals: [...REFS.locals, branch("y", { upstream: "fork/y", upstream_configured: true, upstream_remote: "fork", upstream_branch: "y", upstream_kind: { Remote: { remote: "fork", branch: "y" } } })],
+    };
+    expect(pushPlan(onFork, "y")).toEqual({ kind: "Upstream", local: "y", remote: "fork", branch: "y" });
+    expect(asksWhere(onFork, "y")).toBe(false);
+    for (const name of ["feat", "dev", "side"]) expect(asksWhere(REFS, name)).toBe(true);
+    expect(asksWhere(REFS, "main")).toBe(false);
   });
 
   test("without an upstream it asks where, and pushes nothing yet", async () => {
@@ -168,19 +195,26 @@ describe("Push", () => {
 
   test("a branch's own Push NAME follows the same rule", async () => {
     const pushOf = (name: string) => entry(refMenuEntries(bench, local(name), null), "ref.push")!;
-    expect(pushOf("side").title).toBe("Push side to fork/trunk");
+    expect(pushOf("x").title).toBe("Push x to origin/x");
+    expect(pushOf("side").title).toBe("Push side… (choose where)");
     expect(pushOf("feat").title).toBe("Push feat… (choose where)");
     pushOf("feat").run();
-    expect(opened).toEqual([{ kind: "Push", branch: "feat", local: "feat", label: "feat" }]);
     pushOf("side").run();
+    expect(opened).toEqual([
+      { kind: "Push", branch: "feat", local: "feat", label: "feat" },
+      { kind: "Push", branch: "side", local: "side", label: "side" },
+    ]);
+    pushOf("x").run();
     await settle();
-    expect(commands.pushBranch).toHaveBeenCalledExactlyOnceWith(1, "side", null, null, UUID);
+    expect(commands.pushBranch).toHaveBeenCalledExactlyOnceWith(1, "x", null, null, UUID);
   });
 
   test("an entry that opens the Push dialog says so with …; one that pushes at once does not", () => {
     const pushOf = (name: string) => entry(refMenuEntries(bench, local(name), null), "ref.push")!;
     expect(pushOf("feat").label).toBe("Push feat…");
-    expect(pushOf("side").label).toBe("Push side");
+    expect(pushOf("x").label).toBe("Push x");
+    // An upstream on a remote under another name: the dialog asks where.
+    expect(pushOf("side").label).toBe("Push side…");
     // A local upstream: the dialog asks where, keeping it.
     expect(pushOf("dev").label).toBe("Push dev…");
   });
@@ -253,6 +287,59 @@ describe("the Push dialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Push" }));
     await settle();
     expect(commands.pushBranch).toHaveBeenCalledExactlyOnceWith(1, null, { remote: "origin", name: "dev", set_upstream: false }, null, UUID);
+  });
+
+  test("an upstream on a remote under another name is said under the fields, and Use REMOTE/OTHER fills them; the push sets the upstream", async () => {
+    refsNow = on("side");
+    render(<PushDialog bench={bench} branch={null} local="side" label="alpha" onClose={() => {}} />);
+    // Prefilled as for any branch: the active remote and the branch's own name.
+    expect(field("Remote").value).toBe("origin");
+    expect(field("Branch name").value).toBe("side");
+    expect(screen.getByText("side's upstream is fork/trunk, a branch with another name. Pushing makes the branch chosen here its upstream.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Use fork/trunk" }));
+    expect(field("Remote").value).toBe("fork");
+    expect(field("Branch name").value).toBe("trunk");
+    fireEvent.click(screen.getByRole("button", { name: "Push" }));
+    await settle();
+    expect(commands.pushBranch).toHaveBeenCalledExactlyOnceWith(1, null, { remote: "fork", name: "trunk", set_upstream: true }, null, UUID);
+  });
+
+  test("pushed as prefilled, a branch whose upstream has another name gets the branch chosen as its upstream", async () => {
+    refsNow = on("side");
+    render(<PushDialog bench={bench} branch="side" local="side" label="side" onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Push" }));
+    await settle();
+    expect(commands.pushBranch).toHaveBeenCalledExactlyOnceWith(1, "side", { remote: "origin", name: "side", set_upstream: true }, null, UUID);
+  });
+
+  test("with no upstream, or a local one, there is no note and no Use button", () => {
+    for (const name of ["feat", "dev"]) {
+      refsNow = on(name);
+      const view = render(<PushDialog bench={bench} branch={null} local={name} label="alpha" onClose={() => {}} />);
+      expect(screen.queryByText(/a branch with another name/)).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Use / })).toBeNull();
+      view.unmount();
+    }
+  });
+
+  test("Use REMOTE/OTHER is offered only when the upstream's remote is listed and its name shows as it is; the note still says it", () => {
+    const tracking = (remote: string, upstream: string): Refs_Serialize => ({
+      ...on("side"),
+      locals: on("side").locals.map((b) =>
+        b.name === "side" ? { ...b, upstream: `${remote}/${upstream}`, upstream_remote: remote, upstream_branch: upstream, upstream_kind: { Remote: { remote, branch: upstream } } } : b,
+      ),
+    });
+    for (const refs of [tracking("fork", "tr\u202Eunk"), { ...tracking("gone", "trunk"), remote_names: ["fork", "origin"] }]) {
+      refsNow = refs;
+      const view = render(<PushDialog bench={bench} branch={null} local="side" label="alpha" onClose={() => {}} />);
+      expect(screen.getByText(/a branch with another name/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /^Use / })).toBeNull();
+      view.unmount();
+    }
+    // The note shows a name through oneLine.
+    refsNow = tracking("fork", "tr\u202Eunk");
+    render(<PushDialog bench={bench} branch={null} local="side" label="alpha" onClose={() => {}} />);
+    expect(screen.getByText(/fork\/tr\[U\+202E\]unk, a branch with another name/)).toBeTruthy();
   });
 
   test("an empty name pushes nothing", () => {

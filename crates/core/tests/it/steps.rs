@@ -210,7 +210,7 @@ async fn log_entries_carry_their_repository_step_and_main_command() {
         (check.repo, check.step, check.main),
         (Some(1), Some(1), false)
     );
-    let branch = find(&|c| c == "git branch --end-of-options feat main");
+    let branch = find(&|c| c == "git branch --no-track --end-of-options feat main");
     assert_eq!(
         (branch.repo, branch.step, branch.main),
         (Some(1), Some(1), true)

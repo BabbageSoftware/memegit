@@ -43,6 +43,8 @@ const TESTED: &[PreviewKey] = &[
     // branch_operations_run_their_templates
     PreviewKey::BranchCreate,
     PreviewKey::BranchCreateSwitch,
+    PreviewKey::BranchCreateNoTrack,
+    PreviewKey::BranchCreateSwitchNoTrack,
     PreviewKey::SwitchLocal,
     PreviewKey::SwitchTrack,
     PreviewKey::CheckoutDetached,
@@ -487,10 +489,17 @@ async fn branch_operations_run_their_templates() {
     let (writer, oplog) = repo.writer();
 
     writer.branch_create("b1", "main", false).await.unwrap();
-    assert_logged(&oplog, PreviewKey::BranchCreate);
+    assert_logged(&oplog, PreviewKey::BranchCreateNoTrack);
     writer.branch_create("b2", "main", true).await.unwrap();
+    assert_logged(&oplog, PreviewKey::BranchCreateSwitchNoTrack);
+    // From the remote branch of its own name: Git's configuration decides the tracking.
+    writer.branch_create("x", "origin/x", false).await.unwrap();
+    assert_logged(&oplog, PreviewKey::BranchCreate);
+    writer.branch_delete("x", true).await.unwrap();
+    writer.branch_create("x", "origin/x", true).await.unwrap();
     assert_logged(&oplog, PreviewKey::BranchCreateSwitch);
     writer.branch_switch("main").await.unwrap();
+    writer.branch_delete("x", true).await.unwrap();
     assert_logged(&oplog, PreviewKey::SwitchLocal);
     writer.branch_switch("origin/x").await.unwrap();
     assert_logged(&oplog, PreviewKey::SwitchTrack);

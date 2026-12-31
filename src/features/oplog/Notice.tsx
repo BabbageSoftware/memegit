@@ -13,8 +13,10 @@
  * with the entry marked. If the log no longer keeps it, the link says so instead.
  *
  * A notice may carry one action the person can take about it (`NoticeAction`), shown as
- * a button on it: a rejected push offers "Force push…" this way, so nothing opens by
- * itself. An action belongs to a repository; its button goes when that tab is forgotten.
+ * a button on it: a rejected push offers "Force push…" this way. Its question also opens by
+ * itself while the refused repository's tab is shown (`remotes/push.ts`), and the button stays
+ * the way back to it. An action belongs to a repository; its button goes when that tab is
+ * forgotten.
  * A failure of the kind `SignInFailed` (the GitHub sign-in could not answer a run) always
  * offers `Connect…`, which opens the Connect dialog: that is what its sentence asks for. Any
  * other offer stays beside it (a clone's "Edit and try again…", so the address is not typed

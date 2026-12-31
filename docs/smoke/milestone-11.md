@@ -625,10 +625,11 @@ Open `act` in GitPerseus (**Open…**). Keep a Terminal open in `~/Desktop/perse
 16. [ ] **A force push after the active remote changed.** In Terminal run
     `git commit -q --amend --allow-empty -m "Rewritten"`, then press **Push**: a notice says
     the push was refused because `origin/main has commits that this branch does not have`,
-    with a `Force push…` button. Double-click the `fork` line: the chip moves to `fork` and
+    with a `Force push…` button; press **Cancel** on the confirmation that opens by itself.
+    Double-click the `fork` line: the chip moves to `fork` and
     the notice loses its `Force push…` button (the notice itself stays until you press its
-    ×; press it). Press **Push** again: a new notice names `fork/main`. Press
-    `Force push…`: the dialog asks `Force push main to fork/main?`. Leave it open, and in
+    ×; press it). Press **Push** again: a new notice names `fork/main`, and the dialog asks
+    `Force push main to fork/main?` by itself. Leave it open, and in
     Terminal run `git config perseus.activeRemote origin`: the dialog closes by itself and
     the chip is on `origin`. Nothing was pushed:
     `git --git-dir=../act-origin.git log --oneline -1 main` and
@@ -735,7 +736,8 @@ count on it.
    and `main`, Git's output in grey (at most three lines, with `Show more` when there is
    more; `Show more` shows all of it and becomes `Show less`), an accent
    `Show in operation log`, a `Force push…` button, and a small × at the top right whose
-   tip reads `Dismiss`. The bell now carries `1`.
+   tip reads `Dismiss`. The bell now carries `1`. The force confirmation also opens by
+   itself; press **Cancel** on it here and at each **Push** below.
 2. [ ] **The status bar.** At the same moment the right end of the status bar showed the
    failure: the cross mark and the message in red, and its background flashed red once,
    briefly, with the text still readable. It does not keep flashing.
@@ -762,8 +764,8 @@ count on it.
    `No notifications.`. Click the bell to close it.
 8. [ ] **The palette.** Press ⌘K, type `notif`, and choose `Show notifications`: the inbox
    opens. Press **Esc**.
-9. [ ] **With a dialog open.** Press **Push** (a card appears), then the card's
-   `Force push…`: the confirmation opens and the window behind it dims. The card stays in
+9. [ ] **With a dialog open.** Press **Push**: a card appears, and the confirmation opens by
+   itself and the window behind it dims. The card stays in
    the bottom-right corner, above the dimming, not dimmed. Click the card's ×: the card
    goes and the confirmation still has the focus (press **Tab**: the focus moves between
    the dialog's own buttons). Press **Cancel**.

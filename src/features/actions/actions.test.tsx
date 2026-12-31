@@ -339,7 +339,7 @@ test("every action names the preview key of what it runs", () => {
     ["remote.pull", "Fetch"],
     ["remote.push", "Push"],
     ["changes.commit", "Commit"],
-    ["branch.new", "BranchCreateSwitch"],
+    ["branch.new", "BranchCreateSwitchNoTrack"],
     ["stash.save", "StashSave"],
     ["changes.amend", "CommitAmend"],
     ["changes.stageAll", "Stage"],
@@ -367,7 +367,7 @@ test("every action names the preview key of what it runs", () => {
     ["ref.resetTo", "ResetHard"],
     ["ref.pull", "PullBranchFetch"],
     ["ref.push", "Push"],
-    ["ref.branch", "BranchCreateSwitch"],
+    ["ref.branch", "BranchCreateSwitchNoTrack"],
     ["ref.rename", "BranchRename"],
     ["ref.delete", "BranchDelete"],
     ["ref.checkout", "CheckoutDetached"],
@@ -382,7 +382,7 @@ test("every action names the preview key of what it runs", () => {
     ["commit.reset.soft", "ResetSoft"],
     ["commit.reset.mixed", "ResetMixed"],
     ["commit.rebaseInteractive", "RebaseInteractive"],
-    ["commit.branch", "BranchCreateSwitch"],
+    ["commit.branch", "BranchCreateSwitchNoTrack"],
     ["commit.checkout", "CheckoutDetached"],
     ["repo.open", null],
     ["repo.new", null],
@@ -432,9 +432,9 @@ test("every action names the preview key of what it runs", () => {
   // Each opens a dialog and shows the key of the write it runs; a finish is several writes, each shown as its own step.
   expect(flowAfterPriority({ ...REFS, flow: FLOW })).toEqual([
     ["flow.setup", "Git flow: settings…", "FlowConfig"],
-    ["flow.start.feature", "Git flow: start a feature…", "BranchCreateSwitch"],
-    ["flow.start.release", "Git flow: start a release…", "BranchCreateSwitch"],
-    ["flow.start.hotfix", "Git flow: start a hotfix…", "BranchCreateSwitch"],
+    ["flow.start.feature", "Git flow: start a feature…", "BranchCreateSwitchNoTrack"],
+    ["flow.start.release", "Git flow: start a release…", "BranchCreateSwitchNoTrack"],
+    ["flow.start.hotfix", "Git flow: start a hotfix…", "BranchCreateSwitchNoTrack"],
     ["flow.finish", "Git flow: finish a branch…", null],
   ]);
   expect(flowAfterPriority({ ...REFS, flow: { ...FLOW, state: { MissingBranch: "develop" } } })).toEqual([["flow.setup", "Git flow: settings…", "FlowConfig"]]);
@@ -449,7 +449,7 @@ test("every action names the preview key of what it runs", () => {
   expect(unbornKeys.map(([id]) => id)).not.toContain("ref.rebaseInteractive");
   expect(keysOf(refMenuEntries(unbornBench, { kind: "Remote", name: "origin/y", oid: oid("e") }, null))).toEqual([
     ["ref.switch", "SwitchTrack"],
-    ["ref.branch", "BranchCreateSwitch"],
+    ["ref.branch", "BranchCreateSwitchNoTrack"],
   ]);
 
   // Each reference kind's menu.
@@ -463,7 +463,7 @@ test("every action names the preview key of what it runs", () => {
     ["ref.pull", "PullBranchFetch"],
     ["ref.push", "PushSetUpstream"],
     ["branch.setUpstream", "UpstreamSet"],
-    ["ref.branch", "BranchCreateSwitch"],
+    ["ref.branch", "BranchCreateSwitchNoTrack"],
     ["ref.newWorktree", "WorktreeAdd"],
     ["ref.rename", "BranchRename"],
     ["ref.delete", "BranchDelete"],
@@ -476,7 +476,7 @@ test("every action names the preview key of what it runs", () => {
     ["branch.setUpstream", "UpstreamSet"],
     ["branch.unsetUpstream", "UpstreamUnset"],
     ["github.createPullRequest", null],
-    ["ref.branch", "BranchCreateSwitch"],
+    ["ref.branch", "BranchCreateSwitchNoTrack"],
     ["ref.rename", "BranchRename"],
     ["branch.priority.add", null],
     ["branch.priority", null],
@@ -491,7 +491,7 @@ test("every action names the preview key of what it runs", () => {
       ["ref.rebase", "Rebase"],
       ["ref.rebaseInteractive", "RebaseInteractive"],
       ["ref.resetTo", "ResetHard"],
-      ["ref.branch", "BranchCreateSwitch"],
+      ["ref.branch", "BranchCreateSwitchNoTrack"],
       // A branch of the active remote: Create pull request from main into it.
       ["github.createPullRequest", null],
       ["ref.deleteRemote", "DeleteRemoteBranch"],
@@ -502,7 +502,7 @@ test("every action names the preview key of what it runs", () => {
     ["ref.rebase", "Rebase"],
     ["ref.rebaseInteractive", "RebaseInteractive"],
     ["ref.resetTo", "ResetHard"],
-    ["ref.branch", "BranchCreateSwitch"],
+    ["ref.branch", "BranchCreateSwitchNoTrack"],
     ["ref.checkout", "CheckoutDetached"],
     ["tag.push", "PushTag"],
   ]);
@@ -548,7 +548,7 @@ test("titles and busy reasons that hold repository text show it with its marks",
   const refs: Refs_Serialize = {
     ...REFS,
     head: { Branch: evil },
-    locals: [{ name: evil, oid: oid("a"), upstream: "origin/\u202Ex", upstream_configured: true, upstream_remote: "origin", upstream_branch: "\u202Ex", ahead: 0, behind: 0, is_head: true, worktree: null }],
+    locals: [{ name: evil, oid: oid("a"), upstream: `origin/${evil}`, upstream_configured: true, upstream_remote: "origin", upstream_branch: evil, ahead: 0, behind: 0, is_head: true, worktree: null }],
   };
   const evilBench = { ...bench, refs: () => refs };
   const titles = [
@@ -559,7 +559,7 @@ test("titles and busy reasons that hold repository text show it with its marks",
   ];
   expect(titles.filter((t) => t?.includes("evil")).length).toBeGreaterThanOrEqual(5);
   for (const t of titles) expect(t ?? "").not.toContain("\u202E");
-  expect(titles).toContain("Push evil[U+202E]abc to origin/[U+202E]x");
+  expect(titles).toContain("Push evil[U+202E]abc to origin/evil[U+202E]abc");
   expect(titles).toContain("Wait for “Pushing evil[U+202E]abc” to finish");
 });
 
@@ -663,9 +663,12 @@ describe("the active remote", () => {
       ["origin/main, origin", with_("origin", up("origin/main", "origin", "main")), "Push main to origin/main", "Push", PULL("origin/main", "main"), "Fetch"],
       // The active remote decides nothing.
       ["origin/main, fork", with_("fork", up("origin/main", "origin", "main")), "Push main to origin/main", "Push", PULL("origin/main", "main"), "Fetch"],
-      ["origin/trunk, fork", with_("fork", up("origin/trunk", "origin", "trunk")), "Push main to origin/trunk", "Push", PULL("origin/trunk", "main"), "Fetch"],
+      // Changed on purpose (push where): an upstream under another name is not pushed to
+      // unasked; Push asks where and makes the branch chosen the upstream. Pull still follows it.
+      ["origin/trunk, fork", with_("fork", up("origin/trunk", "origin", "trunk")), ASK, "PushSetUpstream", PULL("origin/trunk", "main"), "Fetch"],
       // Its tracking reference pruned: still that upstream.
-      ["pruned trunk, fork", with_("fork", up(null, "origin", "trunk")), "Push main to origin/trunk", "Push", PULL("origin/trunk", "main"), "Fetch"],
+      ["pruned main, fork", with_("fork", up(null, "origin", "main")), "Push main to origin/main", "Push", PULL("origin/main", "main"), "Fetch"],
+      ["pruned trunk, fork", with_("fork", up(null, "origin", "trunk")), ASK, "PushSetUpstream", PULL("origin/trunk", "main"), "Fetch"],
       // Half configured, or on a remote that was removed: no upstream.
       ["remote only", with_("origin", up(null, "origin", null)), ASK, "PushSetUpstream", NONE, "Fetch"],
       ["removed remote", with_("origin", up(null, null, "main")), ASK, "PushSetUpstream", NONE, "Fetch"],
@@ -673,7 +676,8 @@ describe("the active remote", () => {
       ["local upstream dev", with_("fork", up("dev", ".", "dev")), ASK, "Push", PULL("dev", "main"), "MergeFastForward"],
       ["(b) local fork/trunk", with_("fork", up("fork/trunk", ".", "fork/trunk")), ASK, "Push", PULL("fork/trunk", "main"), "MergeFastForward"],
       // (c) Remotes origin and origin/x; main tracks origin's x/main.
-      ["(c) origin x/main", with_("origin", up("origin/x/main", "origin", "x/main"), ["origin", "origin/x"]), "Push main to origin/x/main", "Push", PULL("origin/x/main", "main"), "Fetch"],
+      ["(c) origin x/main", with_("origin", up("origin/x/main", "origin", "x/main"), ["origin", "origin/x"]), ASK, "PushSetUpstream", PULL("origin/x/main", "main"), "Fetch"],
+      ["(c) origin/x main", with_("origin", up("origin/x/main", "origin/x", "main"), ["origin", "origin/x"]), "Push main to origin/x/main", "Push", PULL("origin/x/main", "main"), "Fetch"],
     ];
     for (const [name, refs, push, pushKey, pull, pullKey] of cases) {
       const [fetch, pullTip, pushTip] = toolbarActions({ ...bench, refs: () => refs }, refs, "alpha", null);
@@ -693,7 +697,9 @@ describe("the active remote", () => {
     expect(push.title).toBe("Push main");
     const [, onOrigin, pushOrigin] = toolbarActions(bench, unborn("fork", { remote: "origin", branch: "other" }), "alpha", null);
     expect([onOrigin.disabled, onOrigin.title]).toEqual([null, PULL("origin/other", "main")]);
-    expect(pushOrigin.title).toBe("Push main to origin/other");
+    // An upstream under another name asks where; with no commits yet no dialog opens.
+    expect(pushOrigin.title).toBe("Push main");
+    expect(toolbarActions(bench, unborn("fork", { remote: "origin", branch: "main" }), "alpha", null)[2].title).toBe("Push main to origin/main");
     // A remote that is not configured: no upstream.
     expect(toolbarActions(bench, unborn("origin", { remote: null, branch: "other" }), "alpha", null)[1].disabled).toBe("main has no upstream. Set one from its menu.");
   });
@@ -753,7 +759,9 @@ describe("the active remote", () => {
       // Fetch is every remote: one command only with one remote. Push asks where: no command yet.
       ["no upstream, two remotes", with_("fork", up(null, null, null, false)), [null, null, null]],
       ["origin/main, one remote", with_("origin", up("origin/main", "origin", "main"), { remote_names: ["origin"] }), [fetch("origin"), fetch("origin"), push("origin", "main")]],
-      ["origin/trunk, two remotes", with_("fork", up("origin/trunk", "origin", "trunk")), [null, fetch("origin"), push("origin", "trunk")]],
+      ["origin/main, two remotes", with_("fork", up("origin/main", "origin", "main")), [null, fetch("origin"), push("origin", "main")]],
+      // Under another name, Push asks where: no command yet.
+      ["origin/trunk, two remotes", with_("fork", up("origin/trunk", "origin", "trunk")), [null, fetch("origin"), null]],
       ["detached", withActive("origin", { head: { Detached: oid("a") } }), [null, null, null]],
       ["no remote", withActive(null, { remote_names: [] }), [null, null, null]],
       ["before the read", null, [null, null, null]],

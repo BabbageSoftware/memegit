@@ -122,7 +122,7 @@ export function commitMenuEntries(bench: Workbench, commit: CommitTarget, busy: 
     item({
       id: "commit.branch",
       label: "New branch here…",
-      preview: "BranchCreateSwitch",
+      preview: "BranchCreateSwitchNoTrack",
       run: () => bench.openDialog({ kind: "CreateBranch", start: commit.oid, startLabel: id }),
     }),
     item({

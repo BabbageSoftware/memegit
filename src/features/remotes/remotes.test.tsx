@@ -79,7 +79,7 @@ import { confirm } from "../confirm/confirm";
 import { ConfirmDialog } from "../confirm/ConfirmDialog";
 import { ConflictBanner } from "../conflicts/ConflictBanner";
 import { clearNotices, Notices } from "../oplog/Notice";
-import { notifications } from "../notify/store";
+import { notifications, setActiveRepo } from "../notify/store";
 import type { Workbench } from "../refs/actions";
 import { fetchRepo, pushRepo, resetOpsForTests } from "./ops";
 import { RunningIndicator } from "../status/RunningIndicator";
@@ -185,6 +185,8 @@ beforeEach(() => {
   resetPromptsForTests();
   resetConfirmsForTests();
   clearNotices();
+  // No tab is the shown one unless a test says so: a refused push's question waits for a press.
+  setActiveRepo(null);
   commands.status.mockResolvedValue(status());
   commands.opCancel.mockResolvedValue(null);
   commands.promptAnswer.mockResolvedValue(null);
@@ -557,7 +559,8 @@ test("Push offers force only after a rejection, as a button on its notice, and a
   expect(screen.queryByRole("alertdialog")).toBeNull();
   clearNotices();
 
-  // A rejection as behind: a notice naming the repository and the branch; nothing opens by itself.
+  // A rejection as behind: a notice naming the repository and the branch; with its tab not
+  // the one shown, nothing opens by itself.
   commands.pushBranch.mockRejectedValueOnce({ kind: "PushRejected", message: "The push was refused: origin/main has commits that this branch does not have.", detail: "! [rejected] main -> main (fetch first)" });
   commands.pushTarget.mockResolvedValueOnce({ source: "main", source_oid: LOCAL, remote: "origin", branch: "main", tracking: "origin/main", tracking_oid: TRACKING, sets_upstream: false });
   fireEvent.click(button("Push"));
@@ -580,6 +583,16 @@ test("Push offers force only after a rejection, as a button on its notice, and a
   commands.pushBranch.mockRejectedValueOnce({ kind: "GitFailed", message: "The forced push was refused: origin/main is no longer at bbbbbbbbbb, the commit you confirmed.", detail: "(stale info)" });
   passArming();
   fireEvent.click(within(dialog).getByRole("button", { name: "Force push" }));
+  await settle();
+  // A yes asks the last question; nothing is sent before its yes.
+  expect(commands.pushBranch).toHaveBeenCalledTimes(3);
+  const last = screen.getByRole("alertdialog");
+  expect(last.textContent).toContain("Replace origin/main for good?");
+  expect(last.textContent).toContain("This is the last question.");
+  expect(last.textContent).toContain("the commits on origin/main that main does not contain are removed from the remote, for everyone");
+  expect(last.textContent).toContain("The app cannot undo a push.");
+  passArming();
+  fireEvent.click(within(last).getByRole("button", { name: "Yes, force push" }));
   await settle();
   const forced = commands.pushBranch.mock.calls[3];
   expect(forced[0]).toBe(1);
@@ -666,6 +679,12 @@ test("a write that starts while the force confirmation is open blocks Force push
   }
   commands.pushBranch.mockResolvedValueOnce(null);
   fireEvent.click(action);
+  await settle();
+  // The last question; its yes sends the forced push.
+  expect(commands.pushBranch).toHaveBeenCalledTimes(1);
+  expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
+  passArming();
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Yes, force push" }));
   await settle();
   expect(commands.pushBranch).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
@@ -913,6 +932,94 @@ test("a force offer that no longer holds says so in words, in each of its three 
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
   await settle();
   expect(said(MOVED)).toBe(false);
+  expect(commands.pushBranch.mock.calls.every((c) => c[3] === null)).toBe(true);
+});
+
+const PLAN = { source: "main", source_oid: LOCAL, remote: "origin", branch: "main", tracking: "origin/main", tracking_oid: TRACKING, sets_upstream: false };
+
+/** With repository 1's tab shown: pushes, is rejected as behind; returns the first confirmation, opened by itself. */
+async function rejectShown() {
+  setActiveRepo(1);
+  commands.pushTarget.mockResolvedValueOnce(PLAN);
+  await rejectPush();
+  return screen.getByRole("alertdialog");
+}
+
+/** Answers yes to the open confirmation, once it is armed. */
+async function yes(name: string) {
+  passArming();
+  fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name }));
+  await settle();
+}
+
+test("a push refused while its tab is shown asks the force question by itself; the notice keeps its button", async () => {
+  render(<Repo />);
+  await settle();
+  const dialog = await rejectShown();
+  expect(dialog.textContent).toContain("Force push main to origin/main?");
+  expect(dialog.textContent).toContain("git push --force-with-lease");
+  expect(commands.pushTarget).toHaveBeenCalledTimes(1);
+  expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
+  // Escape sends nothing; the button is the way back to the question.
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  commands.pushTarget.mockResolvedValueOnce(PLAN);
+  fireEvent.click(within(rejection()).getByRole("button", { name: "Force push…" }));
+  await settle();
+  expect(screen.getByRole("alertdialog").textContent).toContain("Force push main to origin/main?");
+  expect(commands.pushBranch).toHaveBeenCalledTimes(1);
+});
+
+test("a push refused while another tab is shown only posts the notice", async () => {
+  render(<Repo />);
+  await settle();
+  setActiveRepo(2);
+  await rejectPush();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.pushTarget).not.toHaveBeenCalled();
+  expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
+});
+
+test("a yes to the force question then a no to the last one sends nothing and keeps the notice's button", async () => {
+  render(<Repo />);
+  await settle();
+  await rejectShown();
+  await yes("Force push");
+  const last = screen.getByRole("alertdialog");
+  expect(last.textContent).toContain("Replace origin/main for good?");
+  fireEvent.click(within(last).getByRole("button", { name: "Cancel" }));
+  await settle();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(commands.pushBranch).toHaveBeenCalledTimes(1);
+  expect(within(rejection()).getByRole("button", { name: "Force push…" })).toBeTruthy();
+  expect(said(MOVED)).toBe(false);
+});
+
+test("a yes to both questions sends the forced push once, leased on the commit shown", async () => {
+  render(<Repo />);
+  await settle();
+  await rejectShown();
+  commands.pushBranch.mockResolvedValueOnce(null);
+  await yes("Force push");
+  await yes("Yes, force push");
+  expect(commands.pushBranch).toHaveBeenCalledTimes(2);
+  expect(commands.pushBranch.mock.calls[1][3]).toEqual({ lease: TRACKING, remote: "origin", branch: "main", source: "main", source_oid: LOCAL });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Force push…" })).toBeNull();
+});
+
+test("the last question is withdrawn when the remote branch moves, and the person is told", async () => {
+  render(<Repo />);
+  await settle();
+  commands.refsList.mockResolvedValue(REFS);
+  await rejectShown();
+  await yes("Force push");
+  expect(screen.getByRole("alertdialog").textContent).toContain("Replace origin/main for good?");
+  await refsChange({ ...REFS, remotes: [{ name: "origin/main", oid: "c".repeat(40) }] });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(said(MOVED)).toBe(true);
+  expect(commands.pushBranch).toHaveBeenCalledTimes(1);
   expect(commands.pushBranch.mock.calls.every((c) => c[3] === null)).toBe(true);
 });
 

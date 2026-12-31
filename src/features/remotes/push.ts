@@ -1,10 +1,15 @@
 /**
  * Push with the offer to force it: the toolbar's Push, each branch's `Push NAME`, the
- * palette's, the `Push NAME` dialog and the drop menu's push run this. A branch with an
- * upstream on a remote is pushed there at once; any other is asked where (`PushDialog`). A push
- * the remote rejects because its branch has commits this one does not (`PushRejected`)
- * is told in a notice whose "Force push…" button asks, through a confirmation naming
- * `--force-with-lease`, to push again with a lease (see `Toolbar.tsx`).
+ * palette's, the `Push NAME` dialog and the drop menu's push run this. A branch whose upstream
+ * is the remote branch of its own name is pushed there at once; any other (no upstream, a
+ * local branch as upstream, or a remote branch with another name) is asked where
+ * (`PushDialog`), as Git's `push.default = simple` would refuse to guess. A push the remote
+ * rejects because its branch has commits this one does not (`PushRejected`) is told in a
+ * notice whose "Force push…" button asks to push again with a lease; while the refused
+ * repository's tab is the one shown, that question also opens at once, by itself. It is two
+ * confirmations, one after the other: the first names `--force-with-lease` and the lease, the
+ * second says it is the last question and that the app cannot undo a push. Only a yes to both
+ * sends the forced push (see `Toolbar.tsx`).
  */
 import { commands, type CoreError, type PushTo, type Refs_Serialize, type RepoId } from "../../ipc/bindings";
 import { toCoreError } from "../../ipc/errors";
@@ -14,7 +19,7 @@ import { notifyBusy } from "../layout/gatedWrite";
 import { writeInFlight } from "../layout/writeGate";
 import { hasNoticeWith, notifyError, withdrawNotice, type NoticeAction } from "../oplog/Notice";
 import { oneLine } from "../oplog/text";
-import { addNotification, notifications } from "../notify/store";
+import { addNotification, notifications, runAction, shownRepo } from "../notify/store";
 import { headName, headOid, short, type Workbench } from "../refs/actions";
 import { pushRepo } from "./ops";
 import { homeRemote, tracked } from "./upstream";
@@ -46,18 +51,26 @@ function destinationInputs(refs: Refs_Serialize | null | undefined, branch: stri
 
 /**
  * What Push of `branch` (null: the current branch) does, from the references held: with an
- * upstream on a remote, it pushes there at once (`Upstream`); with none, or one that is a
- * local branch, it asks where (`Ask`), every time; before the references are read, or with
- * HEAD detached, the core decides and refuses in words (`Core`).
+ * upstream on a remote under the branch's own name, it pushes there at once (`Upstream`), the
+ * rule of Git's `push.default = simple`. Otherwise it asks where (`Ask`), every time: with no
+ * upstream (`keeps` false, `elsewhere` null); with a local branch as upstream, which the push
+ * keeps (`keeps` true); or with an upstream on a remote under another name (`elsewhere`, its
+ * remote and branch), which the push replaces by the branch chosen. Before the references are
+ * read, or with HEAD detached, the core decides and refuses in words (`Core`).
  */
-export type PushPlan = { kind: "Upstream"; local: string; remote: string; branch: string } | { kind: "Ask"; local: string; keeps: boolean } | { kind: "Core" };
+export type PushPlan =
+  | { kind: "Upstream"; local: string; remote: string; branch: string }
+  | { kind: "Ask"; local: string; keeps: boolean; elsewhere: { remote: string; branch: string } | null }
+  | { kind: "Core" };
 
 /** The `PushPlan` of `branch` (null: the current branch) from references `refs`; asks the core nothing. */
 export function pushPlan(refs: Refs_Serialize | null | undefined, branch: string | null = null): PushPlan {
   const t = tracked(refs, branch);
   if (t === null) return { kind: "Core" };
-  if (t.upstream?.kind === "Remote") return { kind: "Upstream", local: t.name, remote: t.upstream.remote, branch: t.upstream.branch };
-  return { kind: "Ask", local: t.name, keeps: t.upstream?.kind === "Local" };
+  const up = t.upstream;
+  if (up?.kind === "Remote" && up.branch === t.name) return { kind: "Upstream", local: t.name, remote: up.remote, branch: up.branch };
+  if (up?.kind === "Remote") return { kind: "Ask", local: t.name, keeps: false, elsewhere: { remote: up.remote, branch: up.branch } };
+  return { kind: "Ask", local: t.name, keeps: up?.kind === "Local", elsewhere: null };
 }
 
 /**
@@ -70,7 +83,7 @@ export function asksWhere(refs: Refs_Serialize | null | undefined, branch: strin
 
 /**
  * Push of `branch` (null: the current branch), run under `name`: at once to its upstream on
- * a remote, else through the `Push NAME` dialog, which asks where. A branch with no commits
+ * a remote under its own name, else through the `Push NAME` dialog, which asks where. A branch with no commits
  * yet has nothing to push: no dialog is asked first, the core refuses at once in its words.
  */
 export function pushOrAsk(bench: Workbench, name: string, branch: string | null = null): Promise<void> {
@@ -87,8 +100,11 @@ export function pushOrAsk(bench: Workbench, name: string, branch: string | null 
  * Pushes `branch` (null: the current branch), running under `name` (the repository's name,
  * or for a named branch the branch's), to `to` (null: its upstream); when the remote rejects
  * it as behind, says so in a notice that offers force with a lease on the remote-tracking
- * commit the person is then shown. The notice is withdrawn once the push would go elsewhere
- * than where it was refused (the branch or its upstream changed).
+ * commit the person is then shown. While the repository's tab is the one shown, the offer is
+ * also taken at once, as a press of its button (`runAction`): the question opens by itself;
+ * while another write of it runs, nothing opens and nothing is said, the notice keeps its
+ * button. The notice is withdrawn once the push would go elsewhere than where it was refused
+ * (the branch or its upstream changed).
  */
 export function pushWithForceOffer(bench: Workbench, name: string, branch: string | null, to: PushTo | null): Promise<void> {
   const repoId = bench.repoId;
@@ -109,6 +125,11 @@ export function pushWithForceOffer(bench: Workbench, name: string, branch: strin
         watch.stop();
         withdrawNotice(offer);
       });
+    }
+    // Asked at once only about the tab shown, and never just to say another write runs.
+    if (shownRepo() === repoId && writeInFlight(repoId) === null) {
+      const card = notifications().find((n) => n.action === offer || n.also === offer);
+      if (card) runAction(card.id, card.action === offer ? "action" : "also");
     }
     return true;
   }).then(() => undefined);
@@ -147,11 +168,13 @@ function watchRefs(repoId: RepoId, still: (r: Refs_Serialize) => boolean, wanted
 }
 
 /**
- * `Force push…` on a rejected push's notice: reads the references and the core's push
- * target afresh, then asks through a confirmation naming `--force-with-lease`, the
- * branches and the lease commit, withdrawn the moment what it names moves (`watchRefs`).
- * The forced push is sent only on a yes, leased on the remote-tracking commit shown, from
- * the source and commit the core planned. An offer that no longer holds (`refusedAt`
+ * `Force push…` on a rejected push's notice (pressed, or taken at once for the tab shown):
+ * reads the references and the core's push target afresh, then asks through a confirmation
+ * naming `--force-with-lease`, the branches and the lease commit, and after a yes through a
+ * second, last one (`Replace REMOTE/BRANCH for good?`); both are withdrawn the moment what
+ * they name moves (one watch, `watchRefs`). The forced push is sent only on a yes to both,
+ * leased on the remote-tracking commit shown, from the source and commit the core planned; a
+ * no, an Escape or a withdrawal at either sends nothing and leaves the card its offer. An offer that no longer holds (`refusedAt`
  * differs) goes with `REMOTE_MOVED`; with no remote-tracking copy to lease on, the person
  * is told to fetch first. While another write of the repository runs, nothing is asked and
  * the card keeps its offer (`notifyBusy`); the confirmation waits while one runs, and the
@@ -223,7 +246,7 @@ function offerForce(
         return;
       }
       const watch = watchRefs(repoId, still);
-      return confirm({
+      const first = confirm({
         title: `Force push ${branch} to ${remoteBranch}?`,
         body:
           `${refused.message}
@@ -241,7 +264,23 @@ function offerForce(
         danger: true,
         signal: watch.signal,
         repoId,
-      }).then((yes) => {
+      });
+      // The last question, under the same watch: asked only after a yes to the first.
+      const last = () =>
+        confirm({
+          title: `Replace ${remoteBranch} for good?`,
+          body:
+            `This is the last question. Once the push is sent, the commits on ${remoteBranch} that ${branch} does not ` +
+            `contain are removed from the remote, for everyone.
+
+` +
+            `The app cannot undo a push. Those commits remain only in copies that already have them.`,
+          action: "Yes, force push",
+          danger: true,
+          signal: watch.signal,
+          repoId,
+        });
+      return first.then((yes) => (yes && !watch.signal.aborted ? last() : false)).then((yes) => {
         watch.stop();
         // Withdrawn because what it named moved: the offer goes with words. Withdrawn because
         // the repository went, or a read failed (told already): nothing more.

@@ -46,10 +46,16 @@ pub enum PreviewKey {
     /// A clone of a checked address into the chosen folder.
     Clone,
     /// A branch made at a start point, not switched to (also an undo that brings a
-    /// deleted branch back).
+    /// deleted branch back, and the branch a reset keeps): from the remote branch of its own
+    /// name, it tracks it as Git's configuration says.
     BranchCreate,
-    /// A branch made at a start point and switched to.
+    /// A branch made at the remote branch of its own name and switched to, tracking it as
+    /// Git's configuration says.
     BranchCreateSwitch,
+    /// A branch made at any other start point, not switched to, with no upstream.
+    BranchCreateNoTrack,
+    /// A branch made at any other start point and switched to, with no upstream.
+    BranchCreateSwitchNoTrack,
     /// A switch to an existing local branch.
     SwitchLocal,
     /// A switch to a new local branch made tracking a remote branch.
@@ -259,6 +265,8 @@ impl PreviewKey {
         PreviewKey::Clone,
         PreviewKey::BranchCreate,
         PreviewKey::BranchCreateSwitch,
+        PreviewKey::BranchCreateNoTrack,
+        PreviewKey::BranchCreateSwitchNoTrack,
         PreviewKey::SwitchLocal,
         PreviewKey::SwitchTrack,
         PreviewKey::CheckoutDetached,
@@ -379,6 +387,12 @@ impl PreviewKey {
             // branch_ops
             PreviewKey::BranchCreate => "git branch --end-of-options <name> <start>",
             PreviewKey::BranchCreateSwitch => "git switch --create <name> --end-of-options <start>",
+            PreviewKey::BranchCreateNoTrack => {
+                "git branch --no-track --end-of-options <name> <start>"
+            }
+            PreviewKey::BranchCreateSwitchNoTrack => {
+                "git switch --create <name> --no-track --end-of-options <start>"
+            }
             PreviewKey::SwitchLocal => "git switch --no-guess --end-of-options <branch>",
             PreviewKey::SwitchTrack => {
                 "git switch --create <branch> --track --end-of-options <remote-branch>"
@@ -635,7 +649,12 @@ fn match_parts(parts: &[Option<&str>], arg: &str) -> bool {
 pub const OPERATIONS: &[(&str, &[PreviewKey])] = &[
     (
         "branch_create",
-        &[PreviewKey::BranchCreate, PreviewKey::BranchCreateSwitch],
+        &[
+            PreviewKey::BranchCreate,
+            PreviewKey::BranchCreateSwitch,
+            PreviewKey::BranchCreateNoTrack,
+            PreviewKey::BranchCreateSwitchNoTrack,
+        ],
     ),
     (
         "branch_switch",
@@ -915,13 +934,13 @@ mod tests {
     #[test]
     fn templates_hold_every_key_once() {
         let t = templates();
-        assert_eq!(t.len(), 96);
+        assert_eq!(t.len(), 98);
         assert_eq!(
             t.iter()
                 .map(|p| p.key)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            96
+            98
         );
         assert!(t.iter().all(|p| p.template.starts_with("git ")));
     }

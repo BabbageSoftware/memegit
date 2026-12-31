@@ -4613,11 +4613,19 @@ export type PreviewKey =
 "Clone" | 
 /**
  *  A branch made at a start point, not switched to (also an undo that brings a
- *  deleted branch back).
+ *  deleted branch back, and the branch a reset keeps): from the remote branch of its own
+ *  name, it tracks it as Git's configuration says.
  */
 "BranchCreate" | 
-/**  A branch made at a start point and switched to. */
+/**
+ *  A branch made at the remote branch of its own name and switched to, tracking it as
+ *  Git's configuration says.
+ */
 "BranchCreateSwitch" | 
+/**  A branch made at any other start point, not switched to, with no upstream. */
+"BranchCreateNoTrack" | 
+/**  A branch made at any other start point and switched to, with no upstream. */
+"BranchCreateSwitchNoTrack" | 
 /**  A switch to an existing local branch. */
 "SwitchLocal" | 
 /**  A switch to a new local branch made tracking a remote branch. */

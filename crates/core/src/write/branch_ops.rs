@@ -25,8 +25,11 @@ use gix::bstr::ByteSlice;
 
 impl RepoWriter {
     /// Creates branch `name` at `start` (a branch, remote branch, tag or full commit id),
-    /// then switches to it when `checkout`. From a remote branch, the new branch tracks
-    /// it when Git's `branch.autoSetupMerge` says so (by default it does).
+    /// then switches to it when `checkout`. Only from the remote branch of its own name
+    /// (`x` from `origin/x`, [`is_own_remote_branch`]) may the new branch track its start, as
+    /// Git's `branch.autoSetupMerge` says (by default it does); from anything else it is made
+    /// with `--no-track` and has no upstream, so a push never goes unasked to a branch with
+    /// another name.
     pub async fn branch_create(&self, name: &str, start: &str, checkout: bool) -> Result<()> {
         let spec = StepSpec {
             kind: StepKind::BranchCreate,
@@ -39,10 +42,18 @@ impl RepoWriter {
         self.step(spec, async |turn| {
             check_created_branch_name(turn, name).await?;
             let start = revision_arg(turn.repo(), start)?;
-            let args: &[&str] = if checkout {
-                &["switch", "--create", name, "--end-of-options", &start]
-            } else {
-                &["branch", "--end-of-options", name, &start]
+            let args: &[&str] = match (checkout, is_own_remote_branch(turn.repo(), name, &start)) {
+                (true, true) => &["switch", "--create", name, "--end-of-options", &start],
+                (true, false) => &[
+                    "switch",
+                    "--create",
+                    name,
+                    "--no-track",
+                    "--end-of-options",
+                    &start,
+                ],
+                (false, true) => &["branch", "--end-of-options", name, &start],
+                (false, false) => &["branch", "--no-track", "--end-of-options", name, &start],
             };
             turn.run(GitCmd::new(args.iter().copied()))
                 .await
@@ -705,6 +716,27 @@ fn ref_exists(
         Ok(found) => Ok(found.is_some()),
         Err(_) => Err(unreadable()),
     }
+}
+
+/// Whether `start` (as [`revision_arg`] gives it) is the remote branch of branch `name`'s
+/// own name: the reference it names is `refs/remotes/...`, and a remote configured in the
+/// repository keeps its branch `name` there (`tracking_ref`), as `origin` keeps `x` in
+/// `refs/remotes/origin/x`. Read in-process; unreadable is `false` (no upstream).
+fn is_own_remote_branch(repo: &Repo, name: &str, start: &str) -> bool {
+    let Ok(gix) = repo.gix_for_read() else {
+        return false;
+    };
+    let Ok(Some(reference)) = gix.try_find_reference(start) else {
+        return false;
+    };
+    let full = reference.name().as_bstr().to_owned();
+    if !full.starts_with(b"refs/remotes/") {
+        return false;
+    }
+    let branch = format!("refs/heads/{name}");
+    crate::read::refs::remote_names(&gix)
+        .iter()
+        .any(|remote| tracking_ref(&gix, remote, &branch).as_bytes() == full.as_slice())
 }
 
 /// The local branch name for remote branch `name` (`origin/x` → `x`): the part after

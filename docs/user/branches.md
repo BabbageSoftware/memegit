@@ -59,8 +59,13 @@ When nothing matches, the panel says `No reference matches.`
 The dialog's title names the starting point, for example `New branch from main`.
 **Branch** is disabled with `There is no commit to branch from yet` in a repository with no
 commit.
-A new branch made from a remote branch tracks it when Git's own settings say so; by default
-they do.
+A new branch gets an upstream only when it is made from the remote branch of its own name, for
+example `feature` from `origin/feature`; then it tracks it when Git's own settings say so (by
+default they do).
+Made from anything else, a remote branch with another name included, the new branch has no
+upstream.
+Its first push asks where it goes, with its own name filled in; see
+[Pull, push and fetch](sync.md#choose-where-a-push-goes).
 
 ## Switch to a branch
 

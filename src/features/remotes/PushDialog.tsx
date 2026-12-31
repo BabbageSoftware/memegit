@@ -1,8 +1,11 @@
 /**
- * `Push NAME`: where a branch with no upstream on a remote goes. Two fields: `Remote` (the
- * configured remotes, the active one chosen) and `Branch name` (the branch's own name, as
- * typed). `Push` (and Enter) pushes there: a branch with no upstream gets that branch as its
- * upstream; one whose upstream is a local branch keeps it, and is asked again next time.
+ * `Push NAME`: where a branch goes whose upstream is not the remote branch of its own name.
+ * Two fields: `Remote` (the configured remotes, the active one chosen) and `Branch name` (the
+ * branch's own name, as typed). `Push` (and Enter) pushes there: a branch with no upstream gets
+ * that branch as its upstream; one whose upstream is a local branch keeps it, and is asked
+ * again next time. One whose upstream is a remote branch with another name is told so under
+ * the fields, and the branch chosen becomes its upstream; `Use REMOTE/OTHER` fills both fields
+ * with that upstream (offered only when its remote is listed and its name shows as it is).
  * Mounted while open only, shown even with one remote and a free name, so the first push
  * says where it goes.
  *
@@ -17,8 +20,7 @@ import { Modal } from "../layout/Modal";
 import { useWriteInFlight } from "../layout/writeGate";
 import { oneLine } from "../oplog/text";
 import type { Workbench } from "../refs/actions";
-import { pushWithForceOffer } from "./push";
-import { tracked } from "./upstream";
+import { pushPlan, pushWithForceOffer } from "./push";
 
 /** What the `Push NAME` dialog is opened with, by `pushOrAsk`. */
 type Props = {
@@ -42,13 +44,23 @@ const field = "rounded border border-border bg-bg px-2 py-1 font-mono text-xs ou
 
 /** The dialog itself; the remotes and the upstream are read once, when it opens. */
 export function PushDialog({ bench, branch, local, label, onClose }: Props) {
-  // Read once, when opened: the remotes offered and whether the upstream is a local branch.
+  // Read once, when opened: the remotes offered, whether the upstream is a local branch, and
+  // the upstream on a remote under another name, if that is what it is.
   const [seen] = useState(() => {
     const refs = bench.refs();
     const remotes = refs?.remote_names ?? [];
     const chosen = refs?.active_remote ?? remotes[0] ?? "";
-    return { remotes, chosen, keeps: tracked(refs, branch ?? local)?.upstream?.kind === "Local" };
+    const plan = pushPlan(refs, branch ?? local);
+    const ask = plan.kind === "Ask" ? plan : null;
+    return { remotes, chosen, keeps: ask?.keeps ?? false, elsewhere: ask?.elsewhere ?? null };
   });
+  const elsewhere = seen.elsewhere;
+  // Offered only when both fields can show the upstream as it is.
+  const usable =
+    elsewhere !== null &&
+    seen.remotes.includes(elsewhere.remote) &&
+    oneLine(elsewhere.remote) === elsewhere.remote &&
+    oneLine(elsewhere.branch) === elsewhere.branch;
   const [remote, setRemote] = useState(seen.chosen);
   // A text field shows its value as it is: a name that would not show as it is is not filled in.
   const hidden = oneLine(local) !== local;
@@ -118,6 +130,26 @@ export function PushDialog({ bench, branch, local, label, onClose }: Props) {
               </p>
             )}
           </div>
+          {elsewhere && (
+            <div className="flex flex-col items-start gap-2">
+              <p className="text-xs text-fg-muted break-words">
+                {`${oneLine(local)}'s upstream is ${oneLine(elsewhere.remote)}/${oneLine(elsewhere.branch)}, a branch with another name. ` +
+                  "Pushing makes the branch chosen here its upstream."}
+              </p>
+              {usable && (
+                <button
+                  type="button"
+                  className="rounded border border-border px-2 py-0.5 text-xs hover:bg-surface"
+                  onClick={() => {
+                    setRemote(elsewhere.remote);
+                    setName(elsewhere.branch);
+                  }}
+                >
+                  {`Use ${elsewhere.remote}/${elsewhere.branch}`}
+                </button>
+              )}
+            </div>
+          )}
           {busy && <p className="text-xs text-fg-muted">{busy}.</p>}
           <div className="flex justify-end gap-2">
             <button type="button" className="rounded border border-border px-3 py-1 hover:bg-surface" onClick={onClose}>

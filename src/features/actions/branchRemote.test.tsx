@@ -178,9 +178,10 @@ test("tips and commands name the remote and the branch each entry uses, by the t
   // The current branch: what the toolbar's Pull and Push do, in the toolbar's words.
   expect(tipAndCommand("main", "ref.pull")).toEqual(["Pull origin/main into main (fast-forward if possible)", "Fetch", `${GIT} fetch --prune --progress -- origin`]);
   expect(tipAndCommand("main", "ref.push")).toEqual(["Push main to origin/main", "Push", push("origin", "main", "main")]);
-  // Upstream under another name.
+  // Upstream under another name: Pull follows it; Push asks where (changed on purpose, push
+  // where: a push never goes unasked to a branch with another name) and sets the upstream.
   expect(tipAndCommand("mine", "ref.pull")).toEqual(["Pull origin/main into mine (fast-forward only)", "PullBranchFetch", fetch("origin", "main")]);
-  expect(tipAndCommand("mine", "ref.push")).toEqual(["Push mine to origin/main", "Push", push("origin", "mine", "main")]);
+  expect(tipAndCommand("mine", "ref.push")).toEqual(["Push mine… (choose where)", "PushSetUpstream", null]);
   // Upstream on another remote than the active one: that remote.
   expect(tipAndCommand("side", "ref.pull")).toEqual(["Pull fork/side into side (fast-forward only)", "PullBranchFetch", fetch("fork", "side")]);
   expect(tipAndCommand("side", "ref.push")).toEqual(["Push side to fork/side", "Push", push("fork", "side", "side")]);
@@ -246,6 +247,14 @@ test("a rejected Push NAME offers force for that branch, confirmed and sent to w
   passArming();
   fireEvent.click(within(dialog).getByRole("button", { name: "Force push" }));
   await settle();
+  // The last question, then the forced push.
+  const last = screen.getByRole("alertdialog");
+  expect(last.textContent).toContain("Replace origin/feat for good?");
+  expect(commands.pushBranch).toHaveBeenCalledTimes(1);
+  passArming();
+  fireEvent.click(within(last).getByRole("button", { name: "Yes, force push" }));
+  await settle();
+  expect(commands.pushBranch).toHaveBeenCalledTimes(2);
   expect(commands.pushBranch).toHaveBeenLastCalledWith(
     1,
     "feat",

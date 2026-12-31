@@ -95,7 +95,9 @@ You need:
    `origin` and `Branch` = `dev`. Under the field, one plain line: `origin has no branch dev
    yet. The next push of dev makes it.`
 3. [ ] Choose `fork` as Remote and type `dev-copy`. The line goes away. Press Enter. The dialog
-   closes. Hover Push with `dev` checked out: `Push dev to fork/dev-copy`.
+   closes. Hover Push with `dev` checked out: `Push dev… (choose where)`, since `dev-copy` is
+   another name. Press Push: the dialog says `dev's upstream is fork/dev-copy, a branch with
+   another name.` and offers `Use fork/dev-copy`. Press Cancel.
 4. [ ] Undo (⌘Z): the upstream of `dev` is `main` again (Push asks where).
 5. [ ] Open the palette (⌘K) and type `upstream`: `Set upstream…` and `Remove upstream` are
    listed for the current branch. Choose `Remove upstream`. Pull is now disabled with `dev has
@@ -134,4 +136,5 @@ You need:
    graph). The line is marked while the pointer is on it. Release.
 2. [ ] The drop menu holds `Push feat to fork/trunk`. Press Escape: nothing ran.
 3. [ ] Drag again and choose it. The push is refused (`fork/trunk` has commits `feat` does not);
-   the notice offers `Force push…`. Do not force. The upstream of `feat` is still `origin/feat`.
+   the notice offers `Force push…`, and the force confirmation opens by itself. Press Cancel: do
+   not force. The upstream of `feat` is still `origin/feat`.

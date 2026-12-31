@@ -154,6 +154,11 @@ export function setActiveRepo(id: RepoId | null): void {
   update((n) => n.card && n.whileShown && n.repoId !== id, (n) => ({ ...n, card: false }));
 }
 
+/** The repository of the tab shown now, as last handed in by `setActiveRepo`; null with none. */
+export function shownRepo(): RepoId | null {
+  return activeRepo;
+}
+
 /** Adds `n`, or raises the same one again while it is unread; returns its id. */
 export function addNotification(n: NewNotification): number {
   const logEntry = n.logEntry ?? null;

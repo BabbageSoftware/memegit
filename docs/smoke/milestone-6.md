@@ -132,12 +132,14 @@ that was force-quit) may already be there. You may remove old ones with
 
 1. [ ] In the cloned tab, click **Fetch**, then **Pull**. Progress shows Git's phases.
    The pull follows your Git configuration (merge, rebase or fast-forward only).
-2. [ ] Create a new branch, commit, and click **Push**. The branch is pushed and gets
+2. [ ] Create a new branch, commit, and click **Push**. The `Push NAME` dialog asks where,
+   with the branch's own name filled in; press **Push**. The branch is pushed and gets
    an upstream; the references list shows its remote branch.
 3. [ ] Amend that commit and click **Push**. The remote refuses it: a notice says the
-   push was refused and has a **Force push…** button. Press it. A confirmation names the
-   remote branch and the commit you last fetched; confirm. The notice goes, and the
-   operation log (section 10) shows `--force-with-lease`.
+   push was refused and has a **Force push…** button, and a confirmation opens by itself.
+   It names the remote branch and the commit you last fetched; confirm, then confirm the
+   last question (`Yes, force push`). The notice goes, and the operation log (section 10)
+   shows `--force-with-lease`.
 
 ## 7. Conflicts
 
