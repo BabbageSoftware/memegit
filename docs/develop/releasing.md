@@ -8,7 +8,7 @@ releases that are **published** in a **public** repository, through the addresse
     https://github.com/BabbageSoftware/memegit/releases/latest/download/latest.json
 
 The updater tries the next address when one does not answer with success. The second is the
-repository's name up to 0.2.2 (the app was called memegit): memegit 0.2.2 and earlier know only
+repository's name up to 0.2.5 (the app was called memegit): memegit 0.2.5 and earlier know only
 that address, and GitHub redirects it once the repository is renamed (expected, not tested
 here). `bundle_tests.rs` pins both and their order.
 
@@ -55,8 +55,8 @@ code signing and Apple notarisation.
    `package.json`, and commit it to `main`. The app's version comes from `Cargo.toml`.
 3. Tag and push:
 
-       git tag v0.2.5
-       git push origin v0.2.5
+       git tag v0.3.0
+       git push origin v0.3.0
 
 4. `.github/workflows/release.yml` checks the repository and that the tag matches the version, builds Windows (on
    GitHub's runner) and macOS on Apple silicon (on GitHub's hosted Mac), signs the
@@ -188,7 +188,7 @@ needed.
   first release, on a Windows PC:
   1. Fresh install (no memegit ever): run the new setup. The Start menu and desktop are what
      the template makes; nothing about memegit appears.
-  2. Install memegit 0.2.2 (its setup from the v0.2.2 release), start it once, then run the new
+  2. Install memegit 0.2.5 (its setup from the v0.2.5 release), start it once, then run the new
      setup as its updater does: `GitPerseus_<v>_x64-setup.exe /P /UPDATE`. Check: the Start menu
      has `GitPerseus` and no `memegit`; a desktop `GitPerseus` only if memegit had one; the
      shortcut starts `%LOCALAPPDATA%\GitPerseus\perseus.exe`; Apps & features lists both
@@ -198,18 +198,18 @@ needed.
      GitPerseus made from it, not under memegit's.
   3. Uninstall memegit under Apps & features. GitPerseus stays installed, its Start menu (and
      desktop) shortcut stays and starts it, and its settings are the carried ones.
-  4. Shortcuts the hook must leave alone, each with memegit 0.2.2 installed again first:
+  4. Shortcuts the hook must leave alone, each with memegit 0.2.5 installed again first:
      a `memegit.lnk` the person renamed, moved to another folder, or pointed elsewhere stays as
      it is; a `GitPerseus.lnk` already in the Start menu or on the desktop is kept, not
      replaced.
   5. Uninstall GitPerseus: the shortcuts the hook made are removed with it, as the template's
      own are.
-  6. The real 0.2.2 updater path (**Update now**, and install at quit) can only be tried once a
-     GitPerseus release exists, or against a local update feed that 0.2.2 reads; steps 2-3 run
-     the setup by hand with the flags 0.2.2 passes (`/P /UPDATE`).
+  6. The real 0.2.5 updater path (**Update now**, and install at quit) can only be tried once a
+     GitPerseus release exists, or against a local update feed that 0.2.5 reads; steps 2-3 run
+     the setup by hand with the flags 0.2.5 passes (`/P /UPDATE`).
   7. Delete the hook once no 0.2.x installation is left to update.
 - `install.sh` has run in its tests over a fake app, and once over the real v0.2.1
-  `memegit_aarch64.app.tar.gz` (the app was called memegit up to 0.2.2) from a local folder; it
+  `memegit_aarch64.app.tar.gz` (the app was called memegit up to 0.2.5) from a local folder; it
   has not yet fetched from a release over https. Whether macOS asks for **Open Anyway** after it (curl does not mark
   files as downloaded, as a browser does) is not checked on a clean Mac.
 

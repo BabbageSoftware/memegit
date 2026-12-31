@@ -4,7 +4,7 @@ Where GitPerseus stands, and the projects it is built on.
 
 ## Status
 
-GitPerseus is at version 0.2.5. Releases are on [GitHub](https://github.com/BabbageSoftware/perseus/releases); you can also build it from source.
+GitPerseus is at version 0.3.0. Releases are on [GitHub](https://github.com/BabbageSoftware/perseus/releases); you can also build it from source.
 The Windows installer is not signed. The Mac app is signed ad hoc (no Apple certificate) and is not
 notarised.
 

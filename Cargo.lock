@@ -3442,7 +3442,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "perseus"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "dirs",
  "perseus-core",
@@ -3461,7 +3461,7 @@ dependencies = [
 
 [[package]]
 name = "perseus-askpass"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "perseus-core",
  "tempfile",
@@ -3471,7 +3471,7 @@ dependencies = [
 
 [[package]]
 name = "perseus-core"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "gix",
  "libc",
@@ -3495,7 +3495,7 @@ dependencies = [
 
 [[package]]
 name = "perseus-fixtures"
-version = "0.2.2"
+version = "0.3.0"
 
 [[package]]
 name = "phf"
